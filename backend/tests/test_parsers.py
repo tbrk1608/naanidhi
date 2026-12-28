@@ -186,3 +186,45 @@ def test_pdf_failure_produces_clear_error_message():
     empty_csv = b"Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #\n"
     with pytest.raises(ValueError, match="0 transactions"):
         detect_and_parse("empty_chase.csv", empty_csv)
+
+
+def test_chase_mortgage_pdf(monkeypatch):
+    import types
+    import app.services.parsers.chase as chase_mod
+
+    sample_text = (
+        "CHASE HOME LENDING\n"
+        "Mortgage Statement\n"
+        "Statement Date: December 18, 2026\n"
+        "Loan Number: XXXXX5678\n"
+        "Outstanding Principal Balance: $482,315.42\n"
+        "Escrow Balance: $6,240.18\n"
+        "Interest Rate: 6.125%\n"
+        "Payment Amount: $3,412.50\n"
+        "Transaction Activity\n"
+        "12/01/2026 Mortgage Payment Received $3,412.50\n"
+        "12/10/2026 Property Tax Disbursement -$2,150.00\n"
+        "Explanation of Amount Due\n"
+    )
+
+    class _FakePage:
+        def extract_text(self):
+            return sample_text
+
+    class _FakePdf:
+        pages = [_FakePage()]
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+
+    monkeypatch.setattr(chase_mod, "pdfplumber", types.SimpleNamespace(open=lambda *_a, **_kw: _FakePdf()))
+    stmt, conf, _ = detect_and_parse("Chase_Mortgage_Dec2026.pdf", b"%PDF-1.7 fake")
+    assert conf >= 0.95
+    assert stmt.parser_name == "chase_mortgage_pdf"
+    assert stmt.institution_preset == "chase"
+    assert stmt.account_type_hint == "loan"
+    assert stmt.account_mask == "5678"
+    assert stmt.ending_balance == Decimal("482315.42")
+    assert stmt.balance_date.isoformat() == "2026-12-18"
+    assert len(stmt.transactions) == 2
+    assert stmt.transactions[0].amount == Decimal("3412.50")
+    assert stmt.transactions[1].amount == Decimal("-2150.00")

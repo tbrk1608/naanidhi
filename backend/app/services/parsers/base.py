@@ -111,6 +111,9 @@ def parse_date_flexible(value: Any, dayfirst: bool = False) -> date | None:
         "%d %b %Y",
         "%d %B %Y",
         "%b %d, %Y",
+        "%B %d, %Y",
+        "%b %d %Y",
+        "%B %d %Y",
     ]
     if dayfirst:
         formats = [

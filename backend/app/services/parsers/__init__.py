@@ -71,8 +71,8 @@ def _diagnose_pdf_failure(filename: str, content: bytes) -> str:
 
     low = sample_text.lower()
     csv_only_banks = [
-        ("chase", "Chase"),
-        ("jpmorgan", "Chase"),
+        ("chase", "Chase Checking/Credit Card"),
+        ("jpmorgan", "Chase Checking/Credit Card"),
         ("american express", "American Express"),
         ("capital one", "Capital One"),
         ("discover", "Discover"),
@@ -81,13 +81,14 @@ def _diagnose_pdf_failure(filename: str, content: bytes) -> str:
     for kw, label in csv_only_banks:
         if kw in low:
             return (
-                f"Detected a {label} PDF statement in '{filename}', but {label} PDFs are not supported. "
+                f"Detected a {label} PDF statement in '{filename}', but {label} PDFs are not supported "
+                "(only Chase Mortgage PDFs are supported). "
                 f"Please export your {label} transactions as CSV, Excel (.xlsx), or QFX/OFX instead."
             )
 
     return (
         f"Could not recognize the PDF statement layout in '{filename}'. "
-        "Supported PDF statements are Marcus, Wealthfront, and IDFC First Bank; "
+        "Supported PDF statements are Chase Mortgage, Marcus, Wealthfront, and IDFC First Bank; "
         "for other banks please export as CSV, Excel (.xlsx), or OFX/QFX."
     )
 
