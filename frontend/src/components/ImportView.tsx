@@ -1,0 +1,491 @@
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+import {
+  CheckCircle2,
+  FileSpreadsheet,
+  FolderOpen,
+  RotateCcw,
+  Sliders,
+  Upload,
+} from "lucide-react";
+import { api } from "@/lib/api";
+import { formatMoney, formatShortDate } from "@/lib/format";
+
+export function ImportView({ onImported }: { onImported: () => void }) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [previews, setPreviews] = useState<any[]>([]);
+  const [errors, setErrors] = useState<any[]>([]);
+  const [accounts, setAccounts] = useState<any[]>([]);
+  const [batches, setBatches] = useState<any[]>([]);
+  const [watched, setWatched] = useState<any>({ imports_dir: "/data/imports", files: [] });
+  const [selectedAccountId, setSelectedAccountId] = useState("");
+  const [forcedPreset, setForcedPreset] = useState("auto");
+  const [useCustomCsv, setUseCustomCsv] = useState(false);
+  const [customMap, setCustomMap] = useState({
+    date_col: "",
+    description_col: "",
+    amount_col: "",
+    debit_col: "",
+    credit_col: "",
+    balance_col: "",
+    invert_sign: false,
+    dayfirst: false,
+    currency: "USD",
+  });
+  const [busy, setBusy] = useState(false);
+  const [commitResult, setCommitResult] = useState<any[] | null>(null);
+
+  async function loadMeta() {
+    const [accts, batchList, watchData] = await Promise.all([
+      api.listAccounts("USD", "ALL"),
+      api.listBatches(),
+      api.scanWatchedFolder(),
+    ]);
+    setAccounts(accts);
+    setBatches(batchList);
+    setWatched(watchData);
+  }
+
+  useEffect(() => {
+    loadMeta();
+  }, []);
+
+  async function runPreview(files: File[], overridePreset?: string, overrideMap?: any) {
+    if (!files.length) return;
+    setBusy(true);
+    setCommitResult(null);
+    try {
+      const fd = new FormData();
+      files.forEach((f) => fd.append("files", f));
+      if (files.length === 1 && selectedAccountId) fd.append("account_id", selectedAccountId);
+      const presetVal = overridePreset ?? forcedPreset;
+      if (files.length === 1 && presetVal && presetVal !== "auto") fd.append("forced_preset", presetVal);
+      if (files.length === 1 && (overrideMap || useCustomCsv)) {
+        fd.append("custom_mapping_json", JSON.stringify(overrideMap || customMap));
+      }
+      const res = await api.previewImports(fd);
+      setPreviews(res.previews || []);
+      setErrors(res.errors || []);
+      if (res.previews?.length === 1 && res.previews[0].matched_account_id && !selectedAccountId) {
+        setSelectedAccountId(res.previews[0].matched_account_id);
+      }
+    } catch (err) {
+      setErrors([{ filename: "Upload", error: err instanceof Error ? err.message : "Preview failed" }]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCommit() {
+    if (!selectedFiles.length) return;
+    setBusy(true);
+    try {
+      const fd = new FormData();
+      selectedFiles.forEach((f) => fd.append("files", f));
+      if (selectedFiles.length === 1 && selectedAccountId) fd.append("account_id", selectedAccountId);
+      if (selectedFiles.length === 1 && forcedPreset !== "auto") fd.append("forced_preset", forcedPreset);
+      if (selectedFiles.length === 1 && useCustomCsv) {
+        fd.append("custom_mapping_json", JSON.stringify(customMap));
+      }
+      const res = await api.commitImports(fd);
+      setCommitResult(res.results || []);
+      setErrors(res.errors || []);
+      setSelectedFiles([]);
+      setPreviews([]);
+      await loadMeta();
+      onImported();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleFilesChosen(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    const arr = Array.from(fileList);
+    setSelectedFiles(arr);
+    setSelectedAccountId("");
+    setUseCustomCsv(false);
+    runPreview(arr);
+  }
+
+  const singleHeaders: string[] = previews.length === 1 ? previews[0].csv_headers || [] : [];
+
+  return (
+    <div className="space-y-6">
+      {/* Multi-Bank Drop Zone */}
+      <div
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          handleFilesChosen(e.dataTransfer.files);
+        }}
+        className="vf-card p-8 text-center border-dashed border-2 transition-colors"
+        style={{ borderColor: "var(--vf-border-strong)" }}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept=".csv,.xlsx,.ofx,.qfx,.pdf"
+          className="hidden"
+          onChange={(e) => handleFilesChosen(e.target.files)}
+        />
+        <div
+          className="w-12 h-12 rounded-2xl mx-auto mb-3 flex items-center justify-center"
+          style={{ backgroundColor: "var(--vf-brand-soft)", color: "var(--vf-brand)" }}
+        >
+          <Upload className="w-6 h-6" />
+        </div>
+        <h2 className="text-base font-semibold tracking-tight">
+          Drop bank statements here — all 8 institutions supported at once
+        </h2>
+        <p className="text-xs max-w-xl mx-auto mt-1.5 mb-5" style={{ color: "var(--vf-ink-muted)" }}>
+          Auto-detects Chase, Amex (CSV/XLSX), Capital One, Discover, Marcus (CSV/PDF), Wealthfront, Fidelity (Activity &amp; Positions), IDFC First India (XLSX/CSV/PDF), plus OFX/QFX and custom CSVs. 100% parsed locally inside Docker.
+        </p>
+        <button
+          onClick={() => fileInputRef.current?.click()}
+          disabled={busy}
+          className="vf-btn-primary"
+        >
+          <FileSpreadsheet className="w-4 h-4" />
+          {busy ? "Analyzing files..." : "Choose Statement Files"}
+        </button>
+      </div>
+
+      {/* Commit Success Banner */}
+      {commitResult && commitResult.length > 0 && (
+        <div
+          className="vf-card p-5 space-y-2"
+          style={{ backgroundColor: "var(--vf-positive-soft)", borderColor: "var(--vf-positive)" }}
+        >
+          <div className="flex items-center gap-2 font-semibold text-sm" style={{ color: "var(--vf-positive)" }}>
+            <CheckCircle2 className="w-4 h-4" /> Imported {commitResult.length} statement(s)
+          </div>
+          {commitResult.map((r) => (
+            <div key={r.batch_id} className="text-xs flex flex-wrap gap-3 tabular-nums">
+              <strong>{r.filename}</strong>
+              <span>→ {r.account_name}</span>
+              <span>+{r.rows_imported} new</span>
+              <span>{r.rows_skipped_duplicate} duplicate(s) skipped</span>
+              {r.transfers_paired > 0 && <span>{r.transfers_paired} transfer(s) paired</span>}
+              {r.balance_extracted && <span>Balance updated: {r.balance_extracted}</span>}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Parse Errors */}
+      {errors.length > 0 && (
+        <div
+          className="vf-card p-4 space-y-1 text-xs"
+          style={{ backgroundColor: "var(--vf-negative-soft)", color: "var(--vf-negative)" }}
+        >
+          {errors.map((e, i) => (
+            <div key={i}>
+              <strong>{e.filename}:</strong> {e.error}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Preview Panel */}
+      {previews.length > 0 && (
+        <div className="vf-card p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-semibold">Import Preview ({previews.length} file{previews.length > 1 ? "s" : ""})</h3>
+              <p className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
+                Review detected banks, duplicates, and extracted balances before committing to PostgreSQL.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                onClick={() => {
+                  setSelectedFiles([]);
+                  setPreviews([]);
+                }}
+                className="vf-btn-secondary text-xs"
+              >
+                Cancel
+              </button>
+              <button onClick={handleCommit} disabled={busy} className="vf-btn-primary text-xs">
+                <CheckCircle2 className="w-4 h-4" />
+                {busy ? "Importing..." : "Confirm & Import All"}
+              </button>
+            </div>
+          </div>
+
+          {/* Single-file target account & parser override controls */}
+          {previews.length === 1 && (
+            <div className="vf-card-subtle p-4 space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Target Account</label>
+                  <select
+                    className="vf-input w-full text-xs"
+                    value={selectedAccountId}
+                    onChange={(e) => {
+                      setSelectedAccountId(e.target.value);
+                      runPreview(selectedFiles);
+                    }}
+                  >
+                    <option value="">Auto-match or create new account</option>
+                    {accounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} ({a.currency})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Bank Parser Preset</label>
+                  <select
+                    className="vf-input w-full text-xs"
+                    value={forcedPreset}
+                    onChange={(e) => {
+                      setForcedPreset(e.target.value);
+                      runPreview(selectedFiles, e.target.value);
+                    }}
+                  >
+                    <option value="auto">Auto-detect</option>
+                    <option value="chase">Chase (CSV)</option>
+                    <option value="amex">American Express (CSV/XLSX)</option>
+                    <option value="capital_one">Capital One (CSV)</option>
+                    <option value="discover">Discover (CSV)</option>
+                    <option value="marcus">Marcus (CSV/PDF)</option>
+                    <option value="wealthfront">Wealthfront (CSV/PDF)</option>
+                    <option value="fidelity">Fidelity (Activity/Positions CSV)</option>
+                    <option value="idfc_first">IDFC First India (XLSX/CSV/PDF)</option>
+                    <option value="ofx_qfx">OFX / QFX</option>
+                  </select>
+                </div>
+                {singleHeaders.length > 0 && (
+                  <div className="flex items-end">
+                    <button
+                      type="button"
+                      onClick={() => setUseCustomCsv((v) => !v)}
+                      className="vf-btn-secondary text-xs w-full"
+                    >
+                      <Sliders className="w-3.5 h-3.5" />
+                      {useCustomCsv ? "Hide Custom CSV Mapper" : "Custom CSV Column Mapper"}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {useCustomCsv && singleHeaders.length > 0 && (
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 pt-2 border-t" style={{ borderColor: "var(--vf-border)" }}>
+                  {[
+                    ["date_col", "Date Column"],
+                    ["description_col", "Description Column"],
+                    ["amount_col", "Amount Column (signed)"],
+                    ["debit_col", "Or Debit Column"],
+                    ["credit_col", "Or Credit Column"],
+                    ["balance_col", "Optional Balance"],
+                  ].map(([key, label]) => (
+                    <div key={key}>
+                      <label className="block text-[11px] mb-1">{label}</label>
+                      <select
+                        className="vf-input w-full text-xs"
+                        value={(customMap as any)[key]}
+                        onChange={(e) => setCustomMap({ ...customMap, [key]: e.target.value })}
+                      >
+                        <option value="">—</option>
+                        {singleHeaders.map((h) => (
+                          <option key={h} value={h}>
+                            {h}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                  <div className="flex flex-col justify-end gap-1.5 text-xs">
+                    <label className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={customMap.invert_sign}
+                        onChange={(e) => setCustomMap({ ...customMap, invert_sign: e.target.checked })}
+                      />
+                      Invert amount sign
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={customMap.dayfirst}
+                        onChange={(e) => setCustomMap({ ...customMap, dayfirst: e.target.checked })}
+                      />
+                      DD/MM/YYYY dates
+                    </label>
+                  </div>
+                  <div className="flex items-end">
+                    <button
+                      type="button"
+                      onClick={() => runPreview(selectedFiles, "auto", customMap)}
+                      className="vf-btn-primary text-xs w-full"
+                    >
+                      Re-preview Mapping
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Individual File Previews */}
+          {previews.map((p) => (
+            <div key={p.filename} className="border rounded-xl p-4 space-y-3" style={{ borderColor: "var(--vf-border)" }}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-sm">{p.filename}</div>
+                  <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
+                    Detected: <strong>{p.institution_name}</strong> ({p.parser_used}, {Math.round(p.confidence * 100)}%) · Target:{" "}
+                    <strong>{p.matched_account_name || "Will auto-create account"}</strong>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2 text-xs tabular-nums">
+                  <span className="vf-badge" style={{ backgroundColor: "var(--vf-positive-soft)", color: "var(--vf-positive)" }}>
+                    +{p.rows_new} new
+                  </span>
+                  <span className="vf-badge" style={{ backgroundColor: "var(--vf-surface-subtle)", color: "var(--vf-ink-muted)" }}>
+                    {p.rows_duplicate} duplicate(s)
+                  </span>
+                  {p.ending_balance && (
+                    <span className="vf-badge" style={{ backgroundColor: "var(--vf-brand-soft)", color: "var(--vf-brand)" }}>
+                      Balance: {formatMoney(p.ending_balance, p.currency)}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {p.sample_transactions?.length > 0 && (
+                <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                  <table className="vf-table w-full text-xs">
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Merchant</th>
+                        <th>Raw Description</th>
+                        <th>Status</th>
+                        <th className="text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {p.sample_transactions.slice(0, 10).map((t: any, idx: number) => (
+                        <tr key={idx}>
+                          <td className="tabular-nums whitespace-nowrap">{formatShortDate(t.posted_date)}</td>
+                          <td className="font-medium">{t.merchant_name}</td>
+                          <td className="truncate max-w-[240px]" style={{ color: "var(--vf-ink-muted)" }}>
+                            {t.raw_description}
+                          </td>
+                          <td>
+                            {t.is_duplicate ? (
+                              <span style={{ color: "var(--vf-ink-muted)" }}>Skip (dup)</span>
+                            ) : (
+                              <span style={{ color: "var(--vf-positive)" }}>New</span>
+                            )}
+                          </td>
+                          <td className="text-right tabular-nums font-medium">
+                            {formatMoney(t.amount, t.currency)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Watched Folder & Batch History */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="vf-card p-6">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <FolderOpen className="w-4 h-4" style={{ color: "var(--vf-brand)" }} />
+              <h3 className="text-base font-semibold">Watched Local Folder</h3>
+            </div>
+            <button onClick={loadMeta} className="vf-btn-secondary text-xs py-1 px-2.5">
+              Refresh
+            </button>
+          </div>
+          <p className="text-xs mb-4" style={{ color: "var(--vf-ink-muted)" }}>
+            Drop bank exports into <code>./imports</code> on your laptop (mounted to <code>{watched.imports_dir}</code>) for one-click ingestion.
+          </p>
+          <div className="space-y-2">
+            {watched.files.map((f: any) => (
+              <div key={f.filename} className="flex items-center justify-between text-xs py-2 border-b" style={{ borderColor: "var(--vf-border)" }}>
+                <div className="min-w-0 pr-2">
+                  <div className="font-medium truncate">{f.filename}</div>
+                  <div style={{ color: "var(--vf-ink-muted)" }}>{(f.size_bytes / 1024).toFixed(1)} KB</div>
+                </div>
+                {f.already_imported ? (
+                  <span className="vf-badge" style={{ backgroundColor: "var(--vf-surface-subtle)", color: "var(--vf-ink-muted)" }}>
+                    Already imported
+                  </span>
+                ) : (
+                  <button
+                    onClick={async () => {
+                      const res = await api.ingestWatchedFile(f.filename);
+                      setCommitResult([res]);
+                      await loadMeta();
+                      onImported();
+                    }}
+                    className="vf-btn-primary text-xs py-1 px-2.5"
+                  >
+                    Import Now
+                  </button>
+                )}
+              </div>
+            ))}
+            {watched.files.length === 0 && (
+              <p className="text-xs py-4 text-center" style={{ color: "var(--vf-ink-muted)" }}>
+                No statement files currently waiting in <code>./imports</code>.
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="vf-card p-6">
+          <h3 className="text-base font-semibold mb-3">Import Batch History</h3>
+          <div className="space-y-2.5 max-h-72 overflow-y-auto">
+            {batches.map((b) => (
+              <div key={b.id} className="flex items-center justify-between gap-2 text-xs py-2 border-b" style={{ borderColor: "var(--vf-border)" }}>
+                <div className="min-w-0">
+                  <div className="font-medium truncate">{b.filename}</div>
+                  <div style={{ color: "var(--vf-ink-muted)" }}>
+                    {b.account_name || "—"} · +{b.rows_imported} imported ({b.rows_skipped_duplicate} skipped) · {formatShortDate(b.imported_at)}
+                  </div>
+                </div>
+                {b.status === "committed" ? (
+                  <button
+                    onClick={async () => {
+                      await api.rollbackBatch(b.id);
+                      await loadMeta();
+                      onImported();
+                    }}
+                    className="vf-btn-secondary text-xs py-1 px-2.5 shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3" /> Rollback
+                  </button>
+                ) : (
+                  <span className="vf-badge" style={{ backgroundColor: "var(--vf-surface-subtle)", color: "var(--vf-ink-muted)" }}>
+                    Rolled back
+                  </span>
+                )}
+              </div>
+            ))}
+            {batches.length === 0 && (
+              <p className="text-xs py-4 text-center" style={{ color: "var(--vf-ink-muted)" }}>
+                No manual statement imports yet.
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

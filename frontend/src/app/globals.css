@@ -1,0 +1,176 @@
+@import "tailwindcss";
+
+:root {
+  --vf-bg: #f6f5f2;
+  --vf-surface: #ffffff;
+  --vf-surface-subtle: #f1efe9;
+  --vf-border: #e5e2da;
+  --vf-border-strong: #d5d1c6;
+  --vf-ink: #14181f;
+  --vf-ink-secondary: #4e5766;
+  --vf-ink-muted: #768091;
+  --vf-brand: #0f766e;
+  --vf-brand-hover: #115e59;
+  --vf-brand-soft: #e6f4f1;
+  --vf-positive: #059669;
+  --vf-positive-soft: #e8f7f1;
+  --vf-negative: #c2410c;
+  --vf-negative-soft: #fdf0ea;
+  --vf-warning: #b45309;
+  --vf-warning-soft: #fef6e4;
+  --vf-shadow-card: 0 1px 2px rgba(20, 24, 31, 0.04), 0 4px 12px rgba(20, 24, 31, 0.025);
+}
+
+.dark {
+  --vf-bg: #0e1114;
+  --vf-surface: #161a20;
+  --vf-surface-subtle: #1e242d;
+  --vf-border: #262d37;
+  --vf-border-strong: #36404e;
+  --vf-ink: #f1f4f8;
+  --vf-ink-secondary: #b4becb;
+  --vf-ink-muted: #7f8b9c;
+  --vf-brand: #14b8a6;
+  --vf-brand-hover: #2dd4bf;
+  --vf-brand-soft: rgba(20, 184, 166, 0.14);
+  --vf-positive: #10b981;
+  --vf-positive-soft: rgba(16, 185, 129, 0.14);
+  --vf-negative: #f97316;
+  --vf-negative-soft: rgba(249, 115, 22, 0.14);
+  --vf-warning: #f59e0b;
+  --vf-warning-soft: rgba(245, 158, 11, 0.14);
+  --vf-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--vf-bg);
+  color: var(--vf-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.vf-card {
+  background-color: var(--vf-surface);
+  border: 1px solid var(--vf-border);
+  border-radius: 14px;
+  box-shadow: var(--vf-shadow-card);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.vf-card-subtle {
+  background-color: var(--vf-surface-subtle);
+  border: 1px solid var(--vf-border);
+  border-radius: 12px;
+}
+
+.vf-btn-primary {
+  background-color: var(--vf-brand);
+  color: #ffffff;
+  border-radius: 10px;
+  font-weight: 500;
+  padding: 0.5rem 0.95rem;
+  font-size: 0.875rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  transition: background-color 150ms ease, transform 120ms ease;
+  cursor: pointer;
+}
+
+.vf-btn-primary:hover {
+  background-color: var(--vf-brand-hover);
+}
+
+.vf-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dark .vf-btn-primary {
+  color: #08201e;
+  font-weight: 600;
+}
+
+.vf-btn-secondary {
+  background-color: var(--vf-surface);
+  color: var(--vf-ink);
+  border: 1px solid var(--vf-border-strong);
+  border-radius: 10px;
+  font-weight: 500;
+  padding: 0.48rem 0.9rem;
+  font-size: 0.875rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  transition: background-color 150ms ease, border-color 150ms ease;
+  cursor: pointer;
+}
+
+.vf-btn-secondary:hover {
+  background-color: var(--vf-surface-subtle);
+}
+
+.vf-input {
+  background-color: var(--vf-surface);
+  color: var(--vf-ink);
+  border: 1px solid var(--vf-border-strong);
+  border-radius: 10px;
+  padding: 0.48rem 0.75rem;
+  font-size: 0.875rem;
+  outline: none;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.vf-input:focus {
+  border-color: var(--vf-brand);
+  box-shadow: 0 0 0 3px var(--vf-brand-soft);
+}
+
+.vf-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  padding: 0.16rem 0.55rem;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.vf-table th {
+  text-align: left;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--vf-ink-muted);
+  padding: 0.65rem 0.85rem;
+  border-bottom: 1px solid var(--vf-border);
+}
+
+.vf-table td {
+  padding: 0.7rem 0.85rem;
+  border-bottom: 1px solid var(--vf-border);
+  font-size: 0.875rem;
+}
+
+.vf-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.vf-table tbody tr:hover {
+  background-color: var(--vf-surface-subtle);
+}

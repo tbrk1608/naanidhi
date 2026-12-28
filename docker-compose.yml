@@ -1,0 +1,89 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: vaultflow-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-vaultflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vaultflow_local_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-vaultflow}
+    volumes:
+      - vaultflow_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vaultflow} -d ${POSTGRES_DB:-vaultflow}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - vaultflow_internal
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: vaultflow-backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-vaultflow}:${POSTGRES_PASSWORD:-vaultflow_local_change_me}@db:5432/${POSTGRES_DB:-vaultflow}
+      VAULTFLOW_SECRET_KEY: ${VAULTFLOW_SECRET_KEY:-change-this-to-a-random-32-byte-hex-string-for-local-use}
+      VAULTFLOW_PASSPHRASE: ${VAULTFLOW_PASSPHRASE:-}
+      DEFAULT_DISPLAY_CURRENCY: ${DEFAULT_DISPLAY_CURRENCY:-USD}
+      DEFAULT_USD_TO_INR_RATE: ${DEFAULT_USD_TO_INR_RATE:-86.50}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
+      IMPORTS_DIR: /data/imports
+      AUTO_SEED_DEMO: ${AUTO_SEED_DEMO:-true}
+    volumes:
+      - ./imports:/data/imports
+    ports:
+      - "127.0.0.1:8000:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - vaultflow_internal
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: vaultflow-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:8000
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks:
+      - vaultflow_internal
+
+  # Optional: run Ollama inside Docker if you don't run it natively on your host:
+  #   docker compose --profile ollama-docker up -d
+  ollama:
+    image: ollama/ollama:latest
+    container_name: vaultflow-ollama
+    profiles: ["ollama-docker"]
+    restart: unless-stopped
+    volumes:
+      - vaultflow_ollama:/root/.ollama
+    ports:
+      - "127.0.0.1:11434:11434"
+    networks:
+      - vaultflow_internal
+
+volumes:
+  vaultflow_pgdata:
+  vaultflow_ollama:
+
+networks:
+  vaultflow_internal:
+    driver: bridge

@@ -1,0 +1,204 @@
+export type DisplayCurrency = "USD" | "INR";
+export type RegionFilter = "ALL" | "USD" | "INR";
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (!(init?.body instanceof FormData)) {
+    headers["Content-Type"] = "application/json";
+  }
+  const resp = await fetch(path, {
+    credentials: "include",
+    ...init,
+    headers: {
+      ...headers,
+      ...(init?.headers as Record<string, string> | undefined),
+    },
+  });
+  if (!resp.ok) {
+    let msg = `Request failed (${resp.status})`;
+    try {
+      const errData = await resp.json();
+      if (errData?.detail) {
+        msg = typeof errData.detail === "string" ? errData.detail : JSON.stringify(errData.detail);
+      }
+    } catch {
+      // ignore non-json error body
+    }
+    throw new Error(msg);
+  }
+  return resp.json() as Promise<T>;
+}
+
+export const api = {
+  // Auth & Settings
+  authStatus: () =>
+    request<{ passphrase_enabled: boolean; authenticated: boolean; demo_mode: boolean }>("/api/auth/status"),
+  unlock: (passphrase: string) =>
+    request<{ authenticated: boolean }>("/api/auth/unlock", {
+      method: "POST",
+      body: JSON.stringify({ passphrase }),
+    }),
+  lock: () => request<{ authenticated: boolean }>("/api/auth/lock", { method: "POST" }),
+  updatePassphrase: (current_passphrase: string | null, new_passphrase: string | null) =>
+    request<{ passphrase_enabled: boolean }>("/api/auth/passphrase", {
+      method: "POST",
+      body: JSON.stringify({ current_passphrase, new_passphrase }),
+    }),
+  getConfig: () => request<any>("/api/settings/config"),
+  updateConfig: (body: { display_currency?: string; ollama_base_url?: string; ollama_model?: string }) =>
+    request<any>("/api/settings/config", { method: "PATCH", body: JSON.stringify(body) }),
+  resetDemo: () => request<any>("/api/settings/demo/reset", { method: "POST" }),
+  clearDemo: () => request<any>("/api/settings/demo/clear", { method: "POST" }),
+
+  // Analytics & Overview
+  getOverview: (displayCurrency: DisplayCurrency, currencyFilter: RegionFilter) =>
+    request<any>(
+      `/api/analytics/overview?display_currency=${displayCurrency}&currency_filter=${currencyFilter}`
+    ),
+  getCashFlow: (
+    displayCurrency: DisplayCurrency,
+    currencyFilter: RegionFilter,
+    months = 6,
+    targetMonth?: string
+  ) => {
+    const params = new URLSearchParams({
+      display_currency: displayCurrency,
+      currency_filter: currencyFilter,
+      months: String(months),
+    });
+    if (targetMonth) params.set("target_month", targetMonth);
+    return request<any>(`/api/analytics/cash-flow?${params.toString()}`);
+  },
+
+  // Institutions & Accounts
+  listInstitutions: () => request<any[]>("/api/institutions"),
+  createInstitution: (body: any) =>
+    request<any>("/api/institutions", { method: "POST", body: JSON.stringify(body) }),
+  listTemplates: () => request<any[]>("/api/institutions/templates"),
+  saveTemplate: (body: any) =>
+    request<any>("/api/institutions/templates", { method: "POST", body: JSON.stringify(body) }),
+
+  listAccounts: (displayCurrency: DisplayCurrency, currencyFilter: RegionFilter) =>
+    request<any[]>(
+      `/api/accounts?display_currency=${displayCurrency}&currency_filter=${currencyFilter}`
+    ),
+  getNetWorth: (displayCurrency: DisplayCurrency, currencyFilter: RegionFilter, months = 6) =>
+    request<any>(
+      `/api/accounts/net-worth?display_currency=${displayCurrency}&currency_filter=${currencyFilter}&months=${months}`
+    ),
+  createAccount: (body: any, displayCurrency: DisplayCurrency) =>
+    request<any>(`/api/accounts?display_currency=${displayCurrency}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateAccount: (id: string, body: any, displayCurrency: DisplayCurrency) =>
+    request<any>(`/api/accounts/${id}?display_currency=${displayCurrency}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  recordSnapshot: (id: string, snapshot_date: string, balance: string) =>
+    request<any>(`/api/accounts/${id}/snapshots`, {
+      method: "POST",
+      body: JSON.stringify({ snapshot_date, balance, source: "manual" }),
+    }),
+  deleteAccount: (id: string) => request<any>(`/api/accounts/${id}`, { method: "DELETE" }),
+
+  // Categories
+  listCategories: () => request<any[]>("/api/categories"),
+  createCategory: (body: any) =>
+    request<any>("/api/categories", { method: "POST", body: JSON.stringify(body) }),
+
+  // Transactions
+  listTransactions: (params: Record<string, string | number | boolean | undefined>) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== "" && v !== false) qs.set(k, String(v));
+    });
+    return request<any>(`/api/transactions?${qs.toString()}`);
+  },
+  createTransaction: (body: any, displayCurrency: DisplayCurrency) =>
+    request<any>(`/api/transactions?display_currency=${displayCurrency}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateTransaction: (id: string, body: any, displayCurrency: DisplayCurrency) =>
+    request<any>(`/api/transactions/${id}?display_currency=${displayCurrency}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  bulkUpdateTransactions: (body: any) =>
+    request<any>("/api/transactions/bulk-update", { method: "POST", body: JSON.stringify(body) }),
+  setSplits: (id: string, splits: any[], displayCurrency: DisplayCurrency) =>
+    request<any>(`/api/transactions/${id}/splits?display_currency=${displayCurrency}`, {
+      method: "PUT",
+      body: JSON.stringify(splits),
+    }),
+  pairTransfers: () => request<any>("/api/transactions/pair-transfers", { method: "POST" }),
+  deleteTransaction: (id: string) => request<any>(`/api/transactions/${id}`, { method: "DELETE" }),
+
+  // Budgets
+  getBudgets: (month: string, displayCurrency: DisplayCurrency, currencyFilter: RegionFilter) =>
+    request<any>(
+      `/api/budgets?month=${month}&display_currency=${displayCurrency}&currency_filter=${currencyFilter}`
+    ),
+  upsertBudget: (body: any, displayCurrency: DisplayCurrency) =>
+    request<any>(`/api/budgets?display_currency=${displayCurrency}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteBudget: (id: string) => request<any>(`/api/budgets/${id}`, { method: "DELETE" }),
+
+  // Rules
+  listRules: () => request<any[]>("/api/rules"),
+  createRule: (body: any) => request<any>("/api/rules", { method: "POST", body: JSON.stringify(body) }),
+  updateRule: (id: string, body: any) =>
+    request<any>(`/api/rules/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteRule: (id: string) => request<any>(`/api/rules/${id}`, { method: "DELETE" }),
+  previewRule: (conditions: any) =>
+    request<any>("/api/rules/preview", { method: "POST", body: JSON.stringify(conditions) }),
+  applyAllRules: () => request<any>("/api/rules/apply-all", { method: "POST" }),
+  applySingleRule: (id: string) => request<any>(`/api/rules/${id}/apply`, { method: "POST" }),
+
+  // Recurring
+  listRecurring: (displayCurrency: DisplayCurrency) =>
+    request<any[]>(`/api/recurring?display_currency=${displayCurrency}`),
+  detectRecurring: () => request<any>("/api/recurring/detect", { method: "POST" }),
+  updateRecurring: (id: string, body: any, displayCurrency: DisplayCurrency) =>
+    request<any>(`/api/recurring/${id}?display_currency=${displayCurrency}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+
+  // Imports
+  previewImports: (formData: FormData) =>
+    request<any>("/api/imports/preview", { method: "POST", body: formData }),
+  commitImports: (formData: FormData) =>
+    request<any>("/api/imports/commit", { method: "POST", body: formData }),
+  scanWatchedFolder: () => request<any>("/api/imports/watched-folder"),
+  ingestWatchedFile: (filename: string, accountId?: string) => {
+    const fd = new FormData();
+    fd.append("filename", filename);
+    if (accountId) fd.append("account_id", accountId);
+    return request<any>("/api/imports/watched-folder/ingest", { method: "POST", body: fd });
+  },
+  listBatches: () => request<any[]>("/api/imports/batches"),
+  rollbackBatch: (id: string) => request<any>(`/api/imports/batches/${id}/rollback`, { method: "POST" }),
+
+  // FX Rates
+  listFxRates: () => request<any[]>("/api/fx"),
+  upsertFxRate: (body: any) => request<any>("/api/fx", { method: "PUT", body: JSON.stringify(body) }),
+  deleteFxRate: (id: string) => request<any>(`/api/fx/${id}`, { method: "DELETE" }),
+
+  // Local Ollama AI
+  aiStatus: () => request<any>("/api/ai/status"),
+  aiMessages: () => request<any[]>("/api/ai/messages"),
+  clearAiMessages: () => request<any>("/api/ai/messages", { method: "DELETE" }),
+  aiChat: (message: string, displayCurrency: DisplayCurrency, model?: string) =>
+    request<any>("/api/ai/chat", {
+      method: "POST",
+      body: JSON.stringify({ message, display_currency: displayCurrency, model }),
+    }),
+  aiAnomalies: (displayCurrency: DisplayCurrency) =>
+    request<any>(`/api/ai/anomalies?display_currency=${displayCurrency}`),
+  aiCategorySuggestions: () => request<any[]>("/api/ai/category-suggestions"),
+};

@@ -1,0 +1,177 @@
+from __future__ import annotations
+
+import io
+from decimal import Decimal
+
+import openpyxl
+
+from app.services.parsers import detect_and_parse
+
+
+def test_chase_checking_and_credit_csv():
+    checking_csv = (
+        "Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #\n"
+        "CREDIT,12/15/2026,DIRECT DEP ACME PAYROLL,4850.00,ACH_CREDIT,14850.42,\n"
+        "DEBIT,12/16/2026,AVALON APARTMENTS RENT,-2650.00,ACH_DEBIT,12200.42,\n"
+    ).encode()
+    stmt, conf, _ = detect_and_parse("Chase4821_Activity.csv", checking_csv)
+    assert conf >= 0.9
+    assert stmt.institution_preset == "chase"
+    assert stmt.account_type_hint == "checking"
+    assert len(stmt.transactions) == 2
+    assert stmt.transactions[0].amount == Decimal("4850.00")
+    assert stmt.transactions[1].amount == Decimal("-2650.00")
+    assert stmt.ending_balance == Decimal("12200.42")
+
+    credit_csv = (
+        "Transaction Date,Post Date,Description,Category,Type,Amount,Memo\n"
+        "12/10/2026,12/11/2026,TST* OSTERIA BELLA,Food & Drink,Sale,-124.50,\n"
+    ).encode()
+    stmt2, conf2, _ = detect_and_parse("Chase9014.csv", credit_csv)
+    assert conf2 >= 0.9
+    assert stmt2.account_type_hint == "credit"
+    assert stmt2.transactions[0].amount == Decimal("-124.50")
+
+
+def test_amex_csv_sign_inversion_and_xlsx():
+    amex_csv = (
+        "Date,Description,Card Member,Account #,Amount\n"
+        "12/05/2026,TRADER JOE S #142,JOHN DOE,-11008,142.35\n"
+        "12/22/2026,ONLINE PAYMENT - THANK YOU,JOHN DOE,-11008,-1450.00\n"
+    ).encode()
+    stmt, conf, _ = detect_and_parse("amex_activity.csv", amex_csv)
+    assert conf >= 0.9
+    assert stmt.institution_preset == "amex"
+    assert stmt.account_mask == "1008"
+    # Positive charge flipped to negative spend; negative payment flipped to positive inflow
+    assert stmt.transactions[0].amount == Decimal("-142.35")
+    assert stmt.transactions[1].amount == Decimal("1450.00")
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Date", "Description", "Card Member", "Account #", "Amount"])
+    ws.append(["12/08/2026", "NETFLIX.COM", "JOHN DOE", "-11008", "22.99"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    stmt_xl, conf_xl, _ = detect_and_parse("amex_activity.xlsx", buf.getvalue())
+    assert conf_xl >= 0.9
+    assert stmt_xl.transactions[0].amount == Decimal("-22.99")
+
+
+def test_capital_one_and_discover_csv():
+    cap_csv = (
+        "Transaction Date,Posted Date,Card No.,Description,Category,Debit,Credit\n"
+        "2026-12-12,2026-12-13,3342,APPLE.COM/BILL,Merchandise,19.99,\n"
+        "2026-12-20,2026-12-20,3342,CAPITAL ONE AUTOPAY,Payment,,500.00\n"
+    ).encode()
+    stmt, conf, _ = detect_and_parse("capone.csv", cap_csv)
+    assert conf >= 0.95
+    assert stmt.institution_preset == "capital_one"
+    assert stmt.account_mask == "3342"
+    assert stmt.transactions[0].amount == Decimal("-19.99")
+    assert stmt.transactions[1].amount == Decimal("500.00")
+
+    disc_csv = (
+        "Trans. Date,Post Date,Description,Amount,Category\n"
+        "12/13/2026,12/14/2026,AMAZON.COM*MK92A1,114.60,Merchandise\n"
+    ).encode()
+    stmt_d, conf_d, _ = detect_and_parse("Discover-Statement.csv", disc_csv)
+    assert conf_d >= 0.95
+    assert stmt_d.institution_preset == "discover"
+    assert stmt_d.transactions[0].amount == Decimal("-114.60")
+
+
+def test_marcus_wealthfront_and_fidelity():
+    marcus_csv = (
+        "Transaction Date,Description,Amount,Balance\n"
+        "12/25/2026,Interest Payment,112.40,32450.00\n"
+    ).encode()
+    s_m, _, _ = detect_and_parse("marcus_savings_2026.csv", marcus_csv)
+    assert s_m.institution_preset == "marcus"
+    assert s_m.ending_balance == Decimal("32450.00")
+
+    wf_csv = (
+        "Date,Type,Description,Amount,Balance\n"
+        "2026-12-25,Interest,Wealthfront Cash Interest,63.15,18920.00\n"
+    ).encode()
+    s_wf, _, _ = detect_and_parse("wealthfront_cash.csv", wf_csv)
+    assert s_wf.institution_preset == "wealthfront"
+    assert s_wf.ending_balance == Decimal("18920.00")
+
+    fid_pos = (
+        "Account Number,Account Name,Symbol,Description,Current Value\n"
+        "Z88401234,Brokerage,FXAIX,FIDELITY 500 INDEX,$92800.00\n"
+        "Z88401234,Brokerage,SPAXX,GOVT MONEY MARKET,$20000.00\n"
+    ).encode()
+    s_fp, conf_fp, _ = detect_and_parse("Portfolio_Positions.csv", fid_pos)
+    assert conf_fp >= 0.95
+    assert s_fp.institution_preset == "fidelity"
+    assert s_fp.ending_balance == Decimal("112800.00")
+    assert s_fp.account_mask == "1234"
+
+
+def test_idfc_first_india_xlsx_and_csv():
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["IDFC FIRST Bank Account Statement"])
+    ws.append(["Transaction Date", "Value Date", "Particulars", "Cheque No.", "Debit", "Credit", "Balance"])
+    ws.append(["06-Dec-2026", "06-Dec-2026", "UPI/DR/912345/SWIGGY/HDFC", "", "1,499.00", "", "12,45,000.00"])
+    ws.append(["18-Dec-2026", "18-Dec-2026", "NEFT/WISE INWARD REMITTANCE USD 1000", "", "", "86,250.00", "13,31,250.00"])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    stmt, conf, _ = detect_and_parse("IDFC_Statement_Dec2026.xlsx", buf.getvalue())
+    assert conf >= 0.95
+    assert stmt.institution_preset == "idfc_first"
+    assert stmt.currency == "INR"
+    assert len(stmt.transactions) == 2
+    assert stmt.transactions[0].amount == Decimal("-1499.00")
+    assert stmt.transactions[0].merchant_name == "Swiggy"
+    assert stmt.transactions[1].amount == Decimal("86250.00")
+    assert stmt.ending_balance == Decimal("1331250.00")
+
+
+def test_ofx_qfx_and_custom_csv():
+    ofx_bytes = b"""OFXHEADER:100
+<OFX>
+<BANKMSGSRSV1>
+<STMTTRNRS>
+<STMTRS>
+<CURDEF>USD
+<BANKACCTFROM><ACCTID>99004821</ACCTID></BANKACCTFROM>
+<BANKTRANLIST>
+<STMTTRN>
+<TRNTYPE>DEBIT
+<DTPOSTED>20261210
+<TRNAMT>-45.50
+<FITID>FIT123456
+<NAME>BLUE BOTTLE COFFEE
+</STMTTRN>
+</BANKTRANLIST>
+<LEDGERBAL><BALAMT>5400.00</BALAMT></LEDGERBAL>
+</STMTRS>
+</STMTTRNRS>
+</BANKMSGSRSV1>
+</OFX>"""
+    stmt, conf, _ = detect_and_parse("export.qfx", ofx_bytes)
+    assert conf >= 0.95
+    assert len(stmt.transactions) == 1
+    assert stmt.transactions[0].amount == Decimal("-45.50")
+    assert stmt.transactions[0].external_id == "FIT123456"
+    assert stmt.ending_balance == Decimal("5400.00")
+
+    custom_csv = b"When,Vendor,Out,In\n20/12/2026,Local Market,250.00,\n"
+    stmt_c, _, _ = detect_and_parse(
+        "custom.csv",
+        custom_csv,
+        custom_mapping={
+            "date_col": "When",
+            "description_col": "Vendor",
+            "debit_col": "Out",
+            "credit_col": "In",
+            "dayfirst": True,
+            "currency": "INR",
+        },
+    )
+    assert stmt_c.transactions[0].amount == Decimal("-250.00")
+    assert stmt_c.currency == "INR"

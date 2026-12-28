@@ -1,0 +1,370 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Building2, CreditCard, Landmark, Plus, RefreshCw, TrendingUp } from "lucide-react";
+import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
+import { formatMoney, formatShortDate } from "@/lib/format";
+
+interface AccountsViewProps {
+  displayCurrency: DisplayCurrency;
+  regionFilter: RegionFilter;
+}
+
+const GROUP_META: Record<string, { label: string; types: string[]; icon: any }> = {
+  cash: { label: "Cash & Savings", types: ["checking", "savings"], icon: Landmark },
+  investments: { label: "Investments", types: ["investment"], icon: TrendingUp },
+  credit: { label: "Credit Cards", types: ["credit"], icon: CreditCard },
+  other: { label: "Loans & Assets", types: ["loan", "asset"], icon: Building2 },
+};
+
+export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProps) {
+  const [accounts, setAccounts] = useState<any[]>([]);
+  const [institutions, setInstitutions] = useState<any[]>([]);
+  const [nw, setNw] = useState<any>(null);
+  const [months, setMonths] = useState(6);
+  const [showAdd, setShowAdd] = useState(false);
+  const [editingBal, setEditingBal] = useState<{ id: string; name: string; currency: string; val: string } | null>(null);
+
+  const [newAcc, setNewAcc] = useState({
+    institution_id: "",
+    name: "",
+    type: "checking",
+    mask_last4: "",
+    current_balance: "0.00",
+    currency: "USD",
+  });
+
+  async function load() {
+    const [accts, insts, netWorth] = await Promise.all([
+      api.listAccounts(displayCurrency, regionFilter),
+      api.listInstitutions(),
+      api.getNetWorth(displayCurrency, regionFilter, months),
+    ]);
+    setAccounts(accts);
+    setInstitutions(insts);
+    setNw(netWorth);
+    if (insts.length > 0 && !newAcc.institution_id) {
+      setNewAcc((prev) => ({ ...prev, institution_id: insts[0].id }));
+    }
+  }
+
+  useEffect(() => {
+    load();
+  }, [displayCurrency, regionFilter, months]);
+
+  async function handleCreateAccount(e: React.FormEvent) {
+    e.preventDefault();
+    await api.createAccount(newAcc, displayCurrency);
+    setShowAdd(false);
+    setNewAcc((prev) => ({ ...prev, name: "", mask_last4: "", current_balance: "0.00" }));
+    load();
+  }
+
+  async function handleUpdateBalance(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingBal) return;
+    await api.recordSnapshot(editingBal.id, new Date().toISOString().slice(0, 10), editingBal.val);
+    setEditingBal(null);
+    load();
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Net Worth Header & Chart */}
+      {nw && (
+        <div className="vf-card p-6">
+          <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
+            <div>
+              <div className="text-xs font-medium uppercase tracking-wider" style={{ color: "var(--vf-ink-muted)" }}>
+                Total Net Worth
+              </div>
+              <div className="text-3xl font-semibold tracking-tight tabular-nums mt-1">
+                {formatMoney(nw.net_worth, displayCurrency)}
+              </div>
+              <div className="text-xs mt-1.5 flex gap-4 tabular-nums" style={{ color: "var(--vf-ink-secondary)" }}>
+                <span>Assets: {formatMoney(nw.total_assets, displayCurrency)}</span>
+                <span>Liabilities: {formatMoney(nw.total_liabilities, displayCurrency)}</span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {[3, 6, 12, 24].map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setMonths(m)}
+                  className={months === m ? "vf-btn-primary text-xs py-1.5 px-3" : "vf-btn-secondary text-xs py-1.5 px-3"}
+                >
+                  {m}M
+                </button>
+              ))}
+              <button onClick={() => setShowAdd(true)} className="vf-btn-primary text-xs py-1.5 px-3 ml-2">
+                <Plus className="w-3.5 h-3.5" /> Add Account
+              </button>
+            </div>
+          </div>
+
+          <div className="h-56 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={nw.history} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="acctNwGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#0f766e" stopOpacity={0.22} />
+                    <stop offset="95%" stopColor="#0f766e" stopOpacity={0.01} />
+                  </linearGradient>
+                </defs>
+                <XAxis
+                  dataKey="date"
+                  tickFormatter={(v) => formatShortDate(v)}
+                  tick={{ fontSize: 11, fill: "var(--vf-ink-muted)" }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <YAxis
+                  tickFormatter={(v) => formatMoney(v, displayCurrency, { compact: true })}
+                  tick={{ fontSize: 11, fill: "var(--vf-ink-muted)" }}
+                  axisLine={false}
+                  tickLine={false}
+                  width={70}
+                />
+                <Tooltip
+                  formatter={(value: any, name: any) => [
+                    formatMoney(Number(value), displayCurrency),
+                    name === "net_worth" ? "Net Worth" : name,
+                  ]}
+                  labelFormatter={(l) => formatShortDate(String(l))}
+                  contentStyle={{
+                    backgroundColor: "var(--vf-surface)",
+                    borderColor: "var(--vf-border)",
+                    borderRadius: 10,
+                    fontSize: 12,
+                  }}
+                />
+                <Area type="monotone" dataKey="net_worth" stroke="#0f766e" strokeWidth={2.2} fill="url(#acctNwGrad)" />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      )}
+
+      {/* Grouped Accounts */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {Object.entries(GROUP_META).map(([key, meta]) => {
+          const groupAccts = accounts.filter((a) => meta.types.includes(a.type));
+          if (groupAccts.length === 0) return null;
+          const Icon = meta.icon;
+          const groupTotal = groupAccts.reduce((sum, a) => sum + Number(a.display_balance), 0);
+
+          return (
+            <div key={key} className="vf-card p-5">
+              <div className="flex items-center justify-between pb-3 mb-3 border-b" style={{ borderColor: "var(--vf-border)" }}>
+                <div className="flex items-center gap-2">
+                  <Icon className="w-4 h-4" style={{ color: "var(--vf-brand)" }} />
+                  <h3 className="font-semibold text-sm">{meta.label}</h3>
+                  <span className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
+                    ({groupAccts.length})
+                  </span>
+                </div>
+                <span className="font-semibold text-sm tabular-nums">
+                  {formatMoney(groupTotal, displayCurrency)}
+                </span>
+              </div>
+
+              <div className="space-y-3">
+                {groupAccts.map((acc) => (
+                  <div key={acc.id} className="flex items-center justify-between gap-3 py-1.5">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className="w-2.5 h-8 rounded-full shrink-0"
+                        style={{ backgroundColor: acc.institution_color }}
+                      />
+                      <div className="min-w-0">
+                        <div className="font-medium text-sm truncate">
+                          {acc.name}{" "}
+                          {acc.mask_last4 && (
+                            <span className="text-xs font-normal" style={{ color: "var(--vf-ink-muted)" }}>
+                              ••••{acc.mask_last4}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs flex items-center gap-2" style={{ color: "var(--vf-ink-muted)" }}>
+                          <span>{acc.institution_name}</span>
+                          <span>·</span>
+                          <span>{acc.transaction_count} txns</span>
+                          {acc.days_since_import !== null && (
+                            <>
+                              <span>·</span>
+                              <span>Updated {acc.days_since_import}d ago</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0 flex items-center gap-3">
+                      <div>
+                        <div className="font-semibold text-sm tabular-nums">
+                          {formatMoney(acc.current_balance, acc.currency)}
+                        </div>
+                        {acc.currency !== displayCurrency && (
+                          <div className="text-xs tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>
+                            ≈ {formatMoney(acc.display_balance, displayCurrency)}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        title="Update balance snapshot"
+                        onClick={() =>
+                          setEditingBal({
+                            id: acc.id,
+                            name: acc.name,
+                            currency: acc.currency,
+                            val: String(acc.current_balance),
+                          })
+                        }
+                        className="vf-btn-secondary p-1.5"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Add Account Modal */}
+      {showAdd && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+          <div className="vf-card w-full max-w-md p-6">
+            <h3 className="text-base font-semibold mb-4">Add Account</h3>
+            <form onSubmit={handleCreateAccount} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium mb-1">Institution</label>
+                <select
+                  className="vf-input w-full"
+                  value={newAcc.institution_id}
+                  onChange={(e) => {
+                    const inst = institutions.find((i) => i.id === e.target.value);
+                    setNewAcc({
+                      ...newAcc,
+                      institution_id: e.target.value,
+                      currency: inst?.default_currency || "USD",
+                    });
+                  }}
+                >
+                  {institutions.map((inst) => (
+                    <option key={inst.id} value={inst.id}>
+                      {inst.name} ({inst.default_currency})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Account Name</label>
+                <input
+                  className="vf-input w-full"
+                  placeholder="e.g. Chase Freedom Unlimited"
+                  value={newAcc.name}
+                  onChange={(e) => setNewAcc({ ...newAcc, name: e.target.value })}
+                  required
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Account Type</label>
+                  <select
+                    className="vf-input w-full"
+                    value={newAcc.type}
+                    onChange={(e) => setNewAcc({ ...newAcc, type: e.target.value })}
+                  >
+                    <option value="checking">Checking</option>
+                    <option value="savings">Savings</option>
+                    <option value="credit">Credit Card</option>
+                    <option value="investment">Investment</option>
+                    <option value="loan">Loan</option>
+                    <option value="asset">Manual Asset</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Currency</label>
+                  <select
+                    className="vf-input w-full"
+                    value={newAcc.currency}
+                    onChange={(e) => setNewAcc({ ...newAcc, currency: e.target.value })}
+                  >
+                    <option value="USD">USD ($)</option>
+                    <option value="INR">INR (₹)</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Current Balance</label>
+                  <input
+                    className="vf-input w-full tabular-nums"
+                    type="number"
+                    step="0.01"
+                    value={newAcc.current_balance}
+                    onChange={(e) => setNewAcc({ ...newAcc, current_balance: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Last 4 Digits (optional)</label>
+                  <input
+                    className="vf-input w-full"
+                    maxLength={4}
+                    placeholder="4821"
+                    value={newAcc.mask_last4}
+                    onChange={(e) => setNewAcc({ ...newAcc, mask_last4: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setShowAdd(false)} className="vf-btn-secondary">
+                  Cancel
+                </button>
+                <button type="submit" className="vf-btn-primary">
+                  Save Account
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Update Balance Snapshot Modal */}
+      {editingBal && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+          <div className="vf-card w-full max-w-sm p-6">
+            <h3 className="text-base font-semibold mb-1">Update Balance</h3>
+            <p className="text-xs mb-4" style={{ color: "var(--vf-ink-muted)" }}>
+              {editingBal.name} ({editingBal.currency}) — records a Net Worth snapshot for today.
+            </p>
+            <form onSubmit={handleUpdateBalance} className="space-y-4">
+              <input
+                type="number"
+                step="0.01"
+                className="vf-input w-full tabular-nums text-base"
+                value={editingBal.val}
+                onChange={(e) => setEditingBal({ ...editingBal, val: e.target.value })}
+                autoFocus
+                required
+              />
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setEditingBal(null)} className="vf-btn-secondary">
+                  Cancel
+                </button>
+                <button type="submit" className="vf-btn-primary">
+                  Save Balance
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
