@@ -228,3 +228,67 @@ def test_chase_mortgage_pdf(monkeypatch):
     assert len(stmt.transactions) == 2
     assert stmt.transactions[0].amount == Decimal("3412.50")
     assert stmt.transactions[1].amount == Decimal("-2150.00")
+
+
+def test_all_bank_pdf_parsers(monkeypatch):
+    import types
+    import app.services.parsers.chase as chase_mod
+    import app.services.parsers.pdf_utils as pdf_utils_mod
+
+    samples = {
+        "Chase_Sapphire_Jan2027.pdf": (
+            "CHASE\nSapphire Reserve\nOpening/Closing Date 12/05/26 - 01/04/27\n"
+            "Account Number: XXXX XXXX XXXX 9014\nNew Balance $1,245.67\n"
+            "ACCOUNT ACTIVITY\n"
+            "12/28 TST* OSTERIA BELLA 124.50\n"
+            "01/02 PAYMENT THANK YOU -1000.00\n"
+            "INTEREST CHARGES\n",
+            "chase_credit_pdf", "credit", "9014", Decimal("1245.67"), "2026-12-28", Decimal("-124.50"),
+        ),
+        "Amex_Gold_Dec2026.pdf": (
+            "American Express\nClosing Date 12/20/26\nAccount Ending 1008\n"
+            "New Balance $642.10\n"
+            "New Charges\n"
+            "12/05/26 NETFLIX.COM 22.99\n"
+            "12/15/26 ONLINE PAYMENT - THANK YOU -500.00\n"
+            "Interest Charge Calculation\n",
+            "amex_pdf", "credit", "1008", Decimal("642.10"), "2026-12-05", Decimal("-22.99"),
+        ),
+        "CapitalOne_VentureX_Dec2026.pdf": (
+            "Capital One\nStatement Period: Nov 21, 2026 - Dec 20, 2026\n"
+            "Account ending in 3342\nNew Balance $388.00\n"
+            "Transactions\n"
+            "Dec 12 APPLE.COM/BILL $19.99\n"
+            "Dec 18 CAPITAL ONE AUTOPAY -$200.00\n"
+            "Year-to-Date\n",
+            "capital_one_credit_pdf", "credit", "3342", Decimal("388.00"), "2026-12-12", Decimal("-19.99"),
+        ),
+        "Discover_It_Dec2026.pdf": (
+            "DISCOVER\nClosing Date: 12/22/2026\nCard Number ending in 7719\n"
+            "New Balance $214.60\n"
+            "TRANSACTIONS\n"
+            "12/13 AMAZON.COM $114.60\n"
+            "12/19 DIRECTPAY FULL BALANCE -$100.00\n"
+            "CASHBACK BONUS\n",
+            "discover_credit_pdf", "credit", "7719", Decimal("214.60"), "2026-12-13", Decimal("-114.60"),
+        ),
+    }
+
+    for fname, (txt, exp_parser, exp_type, exp_mask, exp_bal, exp_dt, exp_amt) in samples.items():
+        class _FakePage:
+            def extract_text(self, _t=txt): return _t
+        class _FakePdf:
+            pages = [_FakePage()]
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+        fake_plumber = types.SimpleNamespace(open=lambda *_a, **_kw: _FakePdf())
+        monkeypatch.setattr(chase_mod, "pdfplumber", fake_plumber)
+        monkeypatch.setattr(pdf_utils_mod, "pdfplumber", fake_plumber)
+        stmt, conf, _ = detect_and_parse(fname, b"%PDF-1.7 fake")
+        assert conf >= 0.9, f"{fname}: low confidence {conf}"
+        assert stmt.parser_name == exp_parser, f"{fname}: got {stmt.parser_name}"
+        assert stmt.account_type_hint == exp_type, f"{fname}: got {stmt.account_type_hint}"
+        assert stmt.account_mask == exp_mask, f"{fname}: got {stmt.account_mask}"
+        assert stmt.ending_balance == exp_bal, f"{fname}: got {stmt.ending_balance}"
+        assert stmt.transactions[0].posted_date.isoformat() == exp_dt, f"{fname}: got {stmt.transactions[0].posted_date}"
+        assert stmt.transactions[0].amount == exp_amt, f"{fname}: got {stmt.transactions[0].amount}"

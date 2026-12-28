@@ -73,12 +73,87 @@ class ChaseParser(BaseStatementParser):
                         return 0.0
                     first_text = "\n".join((p.extract_text() or "") for p in pdf.pages[:2]).lower()
                     has_chase = "chase" in first_text or "jpmorgan" in first_text or "chase" in lower
-                    has_mortgage = any(kw in first_text for kw in _MORTGAGE_KEYWORDS) or "mortgage" in lower
-                    if has_chase and has_mortgage and len(first_text.strip()) >= 20:
-                        return 0.98
+                    if has_chase and len(first_text.strip()) >= 20:
+                        if any(kw in first_text for kw in _MORTGAGE_KEYWORDS) or "mortgage" in lower:
+                            return 0.98
+                        return 0.95
             except Exception:
                 return 0.0
         return 0.0
+
+    def _parse_general_pdf(self, filename: str, content: bytes, text: str) -> ParsedStatement:
+        from app.services.parsers.pdf_utils import (
+            extract_account_mask,
+            extract_balance,
+            extract_statement_date,
+            parse_dated_lines,
+        )
+
+        low = text.lower()
+        is_credit = any(
+            k in low
+            for k in (
+                "new balance",
+                "minimum payment due",
+                "sapphire",
+                "freedom",
+                "credit access line",
+                "account activity",
+                "purchases",
+            )
+        ) and "checking summary" not in low and "savings summary" not in low
+
+        acct_type = "credit" if is_credit else ("savings" if "savings summary" in low else "checking")
+        stmt = ParsedStatement(
+            parser_name="chase_credit_pdf" if is_credit else "chase_bank_pdf",
+            institution_preset=self.institution_preset,
+            institution_name=self.institution_name,
+            currency="USD",
+            account_type_hint=acct_type,
+            account_mask=extract_account_mask(text, filename),
+        )
+
+        stmt_date = extract_statement_date(text, filename)
+        if is_credit:
+            bal = extract_balance(
+                text,
+                [
+                    r"(?i)new\s+balance[^\d$]{0,30}\$?\s*([\d,]+\.\d{2})",
+                    r"(?i)statement\s+balance[^\d$]{0,30}\$?\s*([\d,]+\.\d{2})",
+                ],
+            )
+            stmt.ending_balance = abs(bal) if bal is not None else None
+            stmt.transactions = parse_dated_lines(
+                text,
+                stmt_date,
+                is_credit_card=True,
+                account_mask=stmt.account_mask,
+                start_pattern=r"ACCOUNT\s+ACTIVITY",
+                end_pattern=r"(?:TOTAL\s+FEES\s+FOR|INTEREST\s+CHARGES|YEAR-TO-DATE\s+TOTALS)",
+                invert_positive_charges=True,
+            )
+        else:
+            bal = extract_balance(
+                text,
+                [
+                    r"(?i)ending\s+balance[^\d$]{0,30}\$?\s*([\d,]+\.\d{2})",
+                    r"(?i)closing\s+balance[^\d$]{0,30}\$?\s*([\d,]+\.\d{2})",
+                ],
+            )
+            stmt.ending_balance = bal
+            stmt.transactions = parse_dated_lines(
+                text,
+                stmt_date,
+                is_credit_card=False,
+                account_mask=stmt.account_mask,
+                start_pattern=r"(?:TRANSACTION\s+DETAIL|CHECKING\s+SUMMARY|DEPOSITS\s+AND\s+ADDITIONS)",
+                end_pattern=r"(?:DAILY\s+ENDING\s+BALANCE|THIS\s+PAGE\s+INTENTIONALLY\s+LEFT\s+BLANK)",
+            )
+
+        if stmt.ending_balance is not None:
+            stmt.balance_date = stmt_date or max((t.posted_date for t in stmt.transactions), default=date.today())
+        stmt.warnings.append("Parsed from Chase PDF. For highest accuracy on checking/cards, CSV or QFX is recommended when available.")
+        return stmt
 
     def _parse_mortgage_pdf(self, filename: str, content: bytes) -> ParsedStatement:
         stmt = ParsedStatement(
@@ -207,7 +282,15 @@ class ChaseParser(BaseStatementParser):
 
     def parse(self, filename: str, content: bytes) -> ParsedStatement:
         if filename.lower().endswith(".pdf"):
-            return self._parse_mortgage_pdf(filename, content)
+            page_texts: list[str] = []
+            with pdfplumber.open(io.BytesIO(content)) as pdf:
+                for page in pdf.pages:
+                    page_texts.append(page.extract_text() or "")
+            text = "\n".join(page_texts)
+            low = text.lower()
+            if any(kw in low for kw in _MORTGAGE_KEYWORDS) or "mortgage" in filename.lower():
+                return self._parse_mortgage_pdf(filename, content)
+            return self._parse_general_pdf(filename, content, text)
 
         headers, rows = read_csv_rows(content)
         hdr_lower = {h.lower(): h for h in headers}

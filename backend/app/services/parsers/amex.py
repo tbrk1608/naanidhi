@@ -51,7 +51,55 @@ class AmexParser(BaseStatementParser):
                         return 0.95
             except Exception:
                 return 0.0
+        if lower.endswith(".pdf"):
+            from app.services.parsers.pdf_utils import safe_pdf_preview_text
+
+            preview = safe_pdf_preview_text(filename, content, max_pages=2).lower()
+            if preview and ("american express" in preview or "amex" in lower):
+                return 0.96
         return 0.0
+
+    def _parse_pdf(self, filename: str, content: bytes) -> ParsedStatement:
+        from datetime import date
+        from app.services.parsers.pdf_utils import (
+            extract_account_mask,
+            extract_balance,
+            extract_pdf_text,
+            extract_statement_date,
+            parse_dated_lines,
+        )
+
+        text = extract_pdf_text(content)
+        stmt_date = extract_statement_date(text, filename)
+        mask = extract_account_mask(text, filename)
+        bal = extract_balance(
+            text,
+            [
+                r"(?i)new\s+balance[^\d$]{0,30}\$?\s*([\d,]+\.\d{2})",
+                r"(?i)total\s+balance[^\d$]{0,30}\$?\s*([\d,]+\.\d{2})",
+            ],
+        )
+        txs = parse_dated_lines(
+            text,
+            stmt_date,
+            is_credit_card=True,
+            account_mask=mask,
+            start_pattern=r"(?:Payments\s+and\s+Credits|New\s+Charges|Account\s+Activity|Detail\s+Continued)",
+            end_pattern=r"(?:Total\s+Fees|Interest\s+Charge\s+Calculation|Pay\s+Over\s+Time)",
+            invert_positive_charges=True,
+        )
+        return ParsedStatement(
+            parser_name="amex_pdf",
+            institution_preset=self.institution_preset,
+            institution_name=self.institution_name,
+            currency="USD",
+            account_type_hint="credit",
+            account_mask=mask,
+            transactions=txs,
+            ending_balance=abs(bal) if bal is not None else None,
+            balance_date=(stmt_date or max((t.posted_date for t in txs), default=date.today())) if bal is not None else None,
+            warnings=["Parsed from American Express PDF. CSV or Excel (.xlsx) is recommended when available for maximum accuracy."],
+        )
 
     def _parse_rows(self, headers: list[str], rows: list[dict[str, str]], parser_name: str) -> ParsedStatement:
         hdr_lower = {h.lower(): h for h in headers}
@@ -99,6 +147,8 @@ class AmexParser(BaseStatementParser):
         return stmt
 
     def parse(self, filename: str, content: bytes) -> ParsedStatement:
+        if filename.lower().endswith(".pdf"):
+            return self._parse_pdf(filename, content)
         if filename.lower().endswith(".xlsx"):
             wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
             ws = wb.active

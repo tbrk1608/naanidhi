@@ -69,27 +69,10 @@ def _diagnose_pdf_failure(filename: str, content: bytes) -> str:
             "Please export CSV, Excel (.xlsx), or OFX/QFX from your bank instead."
         )
 
-    low = sample_text.lower()
-    csv_only_banks = [
-        ("chase", "Chase Checking/Credit Card"),
-        ("jpmorgan", "Chase Checking/Credit Card"),
-        ("american express", "American Express"),
-        ("capital one", "Capital One"),
-        ("discover", "Discover"),
-        ("fidelity", "Fidelity"),
-    ]
-    for kw, label in csv_only_banks:
-        if kw in low:
-            return (
-                f"Detected a {label} PDF statement in '{filename}', but {label} PDFs are not supported "
-                "(only Chase Mortgage PDFs are supported). "
-                f"Please export your {label} transactions as CSV, Excel (.xlsx), or QFX/OFX instead."
-            )
-
     return (
         f"Could not recognize the PDF statement layout in '{filename}'. "
-        "Supported PDF statements are Chase Mortgage, Marcus, Wealthfront, and IDFC First Bank; "
-        "for other banks please export as CSV, Excel (.xlsx), or OFX/QFX."
+        "All 8 institutions (Chase, Amex, Capital One, Discover, Marcus, Wealthfront, Fidelity, IDFC First) support text-based PDFs. "
+        "If this PDF uses a newer layout, try selecting the bank preset manually or exporting CSV / Excel (.xlsx) / OFX."
     )
 
 
