@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatFullDate, formatMoney, formatShortDate } from "@/lib/format";
+import { InfoTooltip } from "@/components/InfoTooltip";
 
 interface OverviewProps {
   displayCurrency: DisplayCurrency;
@@ -89,8 +90,9 @@ export function OverviewView({ displayCurrency, regionFilter, onNavigate }: Over
       {/* Top KPI Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="vf-card p-5">
-          <div className="text-xs font-medium uppercase tracking-wider mb-2" style={{ color: "var(--vf-ink-muted)" }}>
-            Net Worth
+          <div className="text-xs font-medium uppercase tracking-wider mb-2 flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+            <span>Net Worth</span>
+            <InfoTooltip align="left" text="Everything you own (cash, investments, manual assets) minus everything you owe (credit cards, loans, mortgage)." />
           </div>
           <div className="text-2xl font-semibold tracking-tight tabular-nums">
             {formatMoney(nw.net_worth, displayCurrency)}
@@ -112,8 +114,9 @@ export function OverviewView({ displayCurrency, regionFilter, onNavigate }: Over
         </div>
 
         <div className="vf-card p-5">
-          <div className="text-xs font-medium uppercase tracking-wider mb-2" style={{ color: "var(--vf-ink-muted)" }}>
-            Income ({cf.month})
+          <div className="text-xs font-medium uppercase tracking-wider mb-2 flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+            <span>Income ({cf.month})</span>
+            <InfoTooltip text="Money you earned or received this month (salary, interest, refunds). Transfers between your own accounts don't count." />
           </div>
           <div className="text-2xl font-semibold tracking-tight tabular-nums" style={{ color: "var(--vf-positive)" }}>
             {formatMoney(cf.income, displayCurrency)}
@@ -124,8 +127,9 @@ export function OverviewView({ displayCurrency, regionFilter, onNavigate }: Over
         </div>
 
         <div className="vf-card p-5">
-          <div className="text-xs font-medium uppercase tracking-wider mb-2" style={{ color: "var(--vf-ink-muted)" }}>
-            Spending ({cf.month})
+          <div className="text-xs font-medium uppercase tracking-wider mb-2 flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+            <span>Spending ({cf.month})</span>
+            <InfoTooltip text="Total everyday expenses and bills this month, excluding account transfers and investments." />
           </div>
           <div className="text-2xl font-semibold tracking-tight tabular-nums">
             {formatMoney(cf.expenses, displayCurrency)}
@@ -136,8 +140,9 @@ export function OverviewView({ displayCurrency, regionFilter, onNavigate }: Over
         </div>
 
         <div className="vf-card p-5">
-          <div className="text-xs font-medium uppercase tracking-wider mb-2" style={{ color: "var(--vf-ink-muted)" }}>
-            Invested ({cf.month})
+          <div className="text-xs font-medium uppercase tracking-wider mb-2 flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+            <span>Invested ({cf.month})</span>
+            <InfoTooltip align="right" text="Money moved into your investment accounts or spent in Savings categories during this month." />
           </div>
           <div className="text-2xl font-semibold tracking-tight tabular-nums" style={{ color: "var(--vf-brand)" }}>
             {formatMoney(cf.invested ?? 0, displayCurrency)}
@@ -155,8 +160,9 @@ export function OverviewView({ displayCurrency, regionFilter, onNavigate }: Over
       <div className="vf-card p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div>
-            <h2 className="text-sm font-semibold tracking-tight">
-              Where Your Income Went ({cf.month})
+            <h2 className="text-sm font-semibold tracking-tight flex items-center gap-1.5">
+              <span>Where Your Income Went ({cf.month})</span>
+              <InfoTooltip align="left" text="Splits this month's income into three buckets: what you Spent, what you Invested, and Cash Left over." />
             </h2>
             <p className="text-xs tabular-nums mt-0.5" style={{ color: "var(--vf-ink-muted)" }}>
               Out of {formatMoney(cf.income, displayCurrency)} total income · 1 USD = ₹{Number(data.usd_to_inr_rate).toFixed(2)}
@@ -205,6 +211,7 @@ export function OverviewView({ displayCurrency, regionFilter, onNavigate }: Over
             <div className="flex items-center gap-2 text-xs">
               <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: "#c2410c" }} />
               <span className="font-medium">Spent</span>
+              <InfoTooltip align="left" position="top" text="Non-transfer expenses and bills paid this month." />
             </div>
             <div className="text-right tabular-nums">
               <div className="text-sm font-semibold">{formatMoney(cf.expenses, displayCurrency)}</div>
@@ -215,6 +222,7 @@ export function OverviewView({ displayCurrency, regionFilter, onNavigate }: Over
             <div className="flex items-center gap-2 text-xs">
               <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: "#0f766e" }} />
               <span className="font-medium">Invested</span>
+              <InfoTooltip position="top" text="Transfers into investment accounts plus Savings-group outflows." />
             </div>
             <div className="text-right tabular-nums">
               <div className="text-sm font-semibold" style={{ color: "var(--vf-brand)" }}>
@@ -227,6 +235,7 @@ export function OverviewView({ displayCurrency, regionFilter, onNavigate }: Over
             <div className="flex items-center gap-2 text-xs">
               <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: "#059669" }} />
               <span className="font-medium">Cash Left</span>
+              <InfoTooltip align="right" position="top" text="Income minus Spent minus Invested for this month only (starting bank balance is excluded)." />
             </div>
             <div className="text-right tabular-nums">
               <div
@@ -247,7 +256,10 @@ export function OverviewView({ displayCurrency, regionFilter, onNavigate }: Over
         <div className="vf-card p-6 lg:col-span-2">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h2 className="text-base font-semibold tracking-tight">Net Worth Trajectory</h2>
+              <h2 className="text-base font-semibold tracking-tight flex items-center gap-1.5">
+                <span>Net Worth Trajectory</span>
+                <InfoTooltip align="left" text="Shows how your total assets minus debts have changed over time." />
+              </h2>
               <p className="text-xs mt-0.5 tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>
                 Assets {formatMoney(nw.total_assets, displayCurrency)} · Liabilities {formatMoney(nw.total_liabilities, displayCurrency)}
               </p>
@@ -306,7 +318,10 @@ export function OverviewView({ displayCurrency, regionFilter, onNavigate }: Over
         <div className="vf-card p-6 flex flex-col">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h2 className="text-base font-semibold tracking-tight">Monthly Budgets</h2>
+              <h2 className="text-base font-semibold tracking-tight flex items-center gap-1.5">
+                <span>Monthly Budgets</span>
+                <InfoTooltip align="left" text="Compares your actual spending against your monthly target. The thin dark line marks where you should be based on today's date." />
+              </h2>
               <p className="text-xs mt-0.5 tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>
                 Day {budgets.day_of_month} of {budgets.days_in_month} ({budgets.pace_expected_pct}% elapsed)
               </p>

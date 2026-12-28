@@ -5,6 +5,7 @@ import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "rec
 import { Building2, CreditCard, Landmark, Plus, Trash2, TrendingUp } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
+import { InfoTooltip } from "@/components/InfoTooltip";
 
 interface AccountsViewProps {
   displayCurrency: DisplayCurrency;
@@ -98,15 +99,22 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
         <div className="vf-card p-6">
           <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
             <div>
-              <div className="text-xs font-medium uppercase tracking-wider" style={{ color: "var(--vf-ink-muted)" }}>
-                Total Net Worth
+              <div className="text-xs font-medium uppercase tracking-wider flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+                <span>Total Net Worth</span>
+                <InfoTooltip align="left" text="What you own (Assets) minus what you owe (Liabilities) across all accounts." />
               </div>
               <div className="text-3xl font-semibold tracking-tight tabular-nums mt-1">
                 {formatMoney(nw.net_worth, displayCurrency)}
               </div>
               <div className="text-xs mt-1.5 flex gap-4 tabular-nums" style={{ color: "var(--vf-ink-secondary)" }}>
-                <span>Assets: {formatMoney(nw.total_assets, displayCurrency)}</span>
-                <span>Liabilities: {formatMoney(nw.total_liabilities, displayCurrency)}</span>
+                <span className="inline-flex items-center gap-1">
+                  Assets: {formatMoney(nw.total_assets, displayCurrency)}
+                  <InfoTooltip align="left" text="Checking, savings, investments, and manual assets (like gold, cash, or property)." />
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  Liabilities: {formatMoney(nw.total_liabilities, displayCurrency)}
+                  <InfoTooltip text="Balances you owe, such as credit cards, loans, and mortgages." />
+                </span>
               </div>
             </div>
 

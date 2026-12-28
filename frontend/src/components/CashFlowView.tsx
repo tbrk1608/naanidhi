@@ -13,6 +13,7 @@ import {
 } from "recharts";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney, formatMonthLabel } from "@/lib/format";
+import { InfoTooltip } from "@/components/InfoTooltip";
 
 interface CashFlowViewProps {
   displayCurrency: DisplayCurrency;
@@ -62,28 +63,40 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
 
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
           <div className="vf-card-subtle p-4">
-            <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>Total Income</div>
+            <div className="text-xs flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+              <span>Total Income</span>
+              <InfoTooltip align="left" text="All money coming in this month (salary, interest, refunds). Account transfers and credit card payments are excluded." />
+            </div>
             <div className="text-xl font-semibold tabular-nums mt-1" style={{ color: "var(--vf-positive)" }}>
               {formatMoney(s.income, displayCurrency)}
             </div>
             <div className="text-[11px] mt-1 tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>100% of inflow</div>
           </div>
           <div className="vf-card-subtle p-4">
-            <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>Spent</div>
+            <div className="text-xs flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+              <span>Spent</span>
+              <InfoTooltip text="Everyday expenses and bills this month, excluding transfers and money moved to investments." />
+            </div>
             <div className="text-xl font-semibold tabular-nums mt-1" style={{ color: "#c2410c" }}>
               {formatMoney(s.expenses, displayCurrency)}
             </div>
             <div className="text-[11px] mt-1 tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>{s.spent_pct ?? 0}% of income</div>
           </div>
           <div className="vf-card-subtle p-4">
-            <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>Invested</div>
+            <div className="text-xs flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+              <span>Invested</span>
+              <InfoTooltip text="Money you transferred into investment accounts or spent in Savings categories this month." />
+            </div>
             <div className="text-xl font-semibold tabular-nums mt-1" style={{ color: "var(--vf-brand)" }}>
               {formatMoney(s.invested ?? 0, displayCurrency)}
             </div>
             <div className="text-[11px] mt-1 tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>{s.invested_pct ?? 0}% of income</div>
           </div>
           <div className="vf-card-subtle p-4">
-            <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>Cash Left</div>
+            <div className="text-xs flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+              <span>Cash Left</span>
+              <InfoTooltip align="right" text="This month's leftover money: Income minus Spent minus Invested. Does not include last month's starting bank balance." />
+            </div>
             <div
               className="text-xl font-semibold tabular-nums mt-1"
               style={{ color: (s.cash_left ?? s.net_savings) >= 0 ? "var(--vf-positive)" : "var(--vf-negative)" }}
@@ -128,8 +141,9 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full" style={{ backgroundColor: "#059669" }} /> Cash Left ({s.cash_left_pct ?? 0}%)
             </span>
-            <span className="ml-auto tabular-nums">
-              Total savings rate (Invested + Cash Left): <strong>{s.savings_rate}%</strong>
+            <span className="ml-auto tabular-nums inline-flex items-center gap-1">
+              <span>Total savings rate (Invested + Cash Left): <strong>{s.savings_rate}%</strong></span>
+              <InfoTooltip align="right" position="top" text="Percent of this month's income that you kept—either invested or left as cash." />
             </span>
           </div>
         </div>

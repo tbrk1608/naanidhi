@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
+import { InfoTooltip } from "@/components/InfoTooltip";
 
 interface InvestmentsViewProps {
   displayCurrency: DisplayCurrency;
@@ -249,8 +250,9 @@ export function InvestmentsView({
       {/* Top KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="vf-card p-5">
-          <div className="text-xs font-medium uppercase tracking-wider mb-2" style={{ color: "var(--vf-ink-muted)" }}>
-            Total Portfolio
+          <div className="text-xs font-medium uppercase tracking-wider mb-2 flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+            <span>Total Portfolio</span>
+            <InfoTooltip align="left" text="Combined value of all your investment accounts plus any manual or liquid assets you added." />
           </div>
           <div className="text-2xl font-semibold tracking-tight tabular-nums">
             {formatMoney(data.combined_total ?? data.total_value, displayCurrency)}
@@ -261,8 +263,9 @@ export function InvestmentsView({
         </div>
 
         <div className="vf-card p-5">
-          <div className="text-xs font-medium uppercase tracking-wider mb-2" style={{ color: "var(--vf-ink-muted)" }}>
-            Period Growth ({months === 0 ? "ALL" : `${months}M`})
+          <div className="text-xs font-medium uppercase tracking-wider mb-2 flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+            <span>Period Growth ({months === 0 ? "ALL" : `${months}M`})</span>
+            <InfoTooltip text="How much your investment value changed over this time window, including both contributions and market moves." />
           </div>
           <div
             className="text-2xl font-semibold tracking-tight tabular-nums"
@@ -289,8 +292,9 @@ export function InvestmentsView({
         </div>
 
         <div className="vf-card p-5">
-          <div className="text-xs font-medium uppercase tracking-wider mb-2" style={{ color: "var(--vf-ink-muted)" }}>
-            Net Contributions
+          <div className="text-xs font-medium uppercase tracking-wider mb-2 flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+            <span>Net Contributions</span>
+            <InfoTooltip text="Cash you added into investments minus any cash you withdrew during this period." />
           </div>
           <div className="text-2xl font-semibold tracking-tight tabular-nums" style={{ color: "var(--vf-brand)" }}>
             {formatMoney(data.net_contributions, displayCurrency, { signed: true })}
@@ -301,8 +305,9 @@ export function InvestmentsView({
         </div>
 
         <div className="vf-card p-5">
-          <div className="text-xs font-medium uppercase tracking-wider mb-2" style={{ color: "var(--vf-ink-muted)" }}>
-            Unrealized Gain / Loss
+          <div className="text-xs font-medium uppercase tracking-wider mb-2 flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+            <span>Unrealized Gain / Loss</span>
+            <InfoTooltip align="right" text="Paper profit or loss on investments you still hold: current value minus what you originally paid (cost basis)." />
           </div>
           {data.has_cost_basis ? (
             <>
@@ -402,7 +407,10 @@ export function InvestmentsView({
         {/* Asset Allocation */}
         <div className="vf-card p-6 flex flex-col">
           <div className="mb-4">
-            <h2 className="text-base font-semibold tracking-tight">Asset Allocation</h2>
+            <h2 className="text-base font-semibold tracking-tight flex items-center gap-1.5">
+              <span>Asset Allocation</span>
+              <InfoTooltip align="right" text="Shows how your portfolio is split across stocks/ETFs, cash, bonds, and manual/liquid assets." />
+            </h2>
             <p className="text-xs mt-0.5" style={{ color: "var(--vf-ink-muted)" }}>
               Across latest holdings snapshots
             </p>

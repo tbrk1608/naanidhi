@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { currentMonthKey, formatCategoryLabel, formatMoney, formatMonthLabel, shiftMonthKey } from "@/lib/format";
+import { InfoTooltip } from "@/components/InfoTooltip";
 
 interface BudgetsViewProps {
   displayCurrency: DisplayCurrency;
@@ -65,8 +66,9 @@ export function BudgetsView({ displayCurrency, regionFilter }: BudgetsViewProps)
           <div>
             <h2 className="text-lg font-semibold tracking-tight">{formatMonthLabel(month)}</h2>
             {data && (
-              <p className="text-xs tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>
-                Day {data.day_of_month} of {data.days_in_month} · Target pace {data.pace_expected_pct}%
+              <p className="text-xs tabular-nums flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+                <span>Day {data.day_of_month} of {data.days_in_month} · Target pace {data.pace_expected_pct}%</span>
+                <InfoTooltip align="left" text="The percentage of the month that has passed. Staying near or below this keeps you on track." />
               </p>
             )}
           </div>
@@ -78,15 +80,24 @@ export function BudgetsView({ displayCurrency, regionFilter }: BudgetsViewProps)
         {data && (
           <div className="flex items-center gap-6 text-sm tabular-nums">
             <div>
-              <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>Budgeted</div>
+              <div className="text-xs flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+                <span>Budgeted</span>
+                <InfoTooltip text="Total spending limit you set across all budgeted categories this month." />
+              </div>
               <div className="font-semibold">{formatMoney(data.total_budgeted, displayCurrency)}</div>
             </div>
             <div>
-              <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>Spent</div>
+              <div className="text-xs flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+                <span>Spent</span>
+                <InfoTooltip text="Total money actually spent in those budgeted categories so far this month." />
+              </div>
               <div className="font-semibold">{formatMoney(data.total_spent, displayCurrency)}</div>
             </div>
             <div>
-              <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>Remaining</div>
+              <div className="text-xs flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+                <span>Remaining</span>
+                <InfoTooltip align="right" text="Budgeted minus Spent. Negative means you went over your monthly target." />
+              </div>
               <div
                 className="font-semibold"
                 style={{ color: data.total_remaining >= 0 ? "var(--vf-positive)" : "var(--vf-negative)" }}

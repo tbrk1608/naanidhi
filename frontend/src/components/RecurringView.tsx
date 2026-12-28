@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { AlertTriangle, Pause, Play, RefreshCw, X } from "lucide-react";
 import { api, DisplayCurrency } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
+import { InfoTooltip } from "@/components/InfoTooltip";
 
 interface RecurringViewProps {
   displayCurrency: DisplayCurrency;
@@ -67,8 +68,9 @@ export function RecurringView({ displayCurrency }: RecurringViewProps) {
       {/* Header Summary */}
       <div className="vf-card p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="text-xs font-medium uppercase tracking-wider" style={{ color: "var(--vf-ink-muted)" }}>
-            Estimated Monthly Recurring
+          <div className="text-xs font-medium uppercase tracking-wider flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+            <span>Estimated Monthly Recurring</span>
+            <InfoTooltip align="left" text="Expected monthly total for repeating bills and subscriptions detected from your transactions (yearly or quarterly bills are averaged per month)." />
           </div>
           <div className="text-2xl font-semibold tabular-nums mt-1">
             {formatMoney(monthlyEst, displayCurrency)}
