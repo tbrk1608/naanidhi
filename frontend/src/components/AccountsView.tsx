@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Building2, CreditCard, Landmark, Plus, Trash2, TrendingUp } from "lucide-react";
+import { Building2, CreditCard, Landmark, Pencil, Plus, Trash2, TrendingUp } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
 import { InfoTooltip } from "@/components/InfoTooltip";
@@ -25,6 +25,15 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
   const [nw, setNw] = useState<any>(null);
   const [months, setMonths] = useState(6);
   const [showAdd, setShowAdd] = useState(false);
+  const [editingAcc, setEditingAcc] = useState<{
+    id: string;
+    name: string;
+    type: string;
+    currency: string;
+    mask_last4: string;
+    current_balance: string;
+    include_in_net_worth: boolean;
+  } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<{ id: string; name: string; txCount: number } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -65,6 +74,43 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
       load();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Failed to create account.");
+    }
+  }
+
+  function startEditAccount(acc: any) {
+    setActionError(null);
+    setEditingAcc({
+      id: acc.id,
+      name: acc.name || "",
+      type: acc.type || "checking",
+      currency: acc.currency || "USD",
+      mask_last4: acc.mask_last4 || "",
+      current_balance: String(acc.current_balance ?? "0.00"),
+      include_in_net_worth: acc.include_in_net_worth !== false,
+    });
+  }
+
+  async function handleUpdateAccount(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingAcc) return;
+    setActionError(null);
+    try {
+      await api.updateAccount(
+        editingAcc.id,
+        {
+          name: editingAcc.name.trim(),
+          type: editingAcc.type,
+          currency: editingAcc.currency,
+          mask_last4: editingAcc.mask_last4.trim() || null,
+          current_balance: editingAcc.current_balance,
+          include_in_net_worth: editingAcc.include_in_net_worth,
+        },
+        displayCurrency
+      );
+      setEditingAcc(null);
+      load();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to update account.");
     }
   }
 
@@ -231,8 +277,8 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
                       </div>
                     </div>
 
-                    <div className="text-right shrink-0 flex items-center gap-3">
-                      <div>
+                    <div className="text-right shrink-0 flex items-center gap-2">
+                      <div className="mr-1">
                         <div className="font-semibold text-sm tabular-nums">
                           {formatMoney(acc.current_balance, acc.currency)}
                         </div>
@@ -242,6 +288,13 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
                           </div>
                         )}
                       </div>
+                      <button
+                        title="Edit account"
+                        onClick={() => startEditAccount(acc)}
+                        className="vf-btn-secondary p-1.5"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
                       <button
                         title="Delete account"
                         onClick={() =>
@@ -358,6 +411,95 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
                 </button>
                 <button type="submit" className="vf-btn-primary">
                   Save Account
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Account Modal */}
+      {editingAcc && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+          <div className="vf-card w-full max-w-md p-6">
+            <h3 className="text-base font-semibold mb-1">Edit Account</h3>
+            <p className="text-xs mb-4" style={{ color: "var(--vf-ink-muted)" }}>
+              Changing the currency also updates existing transactions and snapshots for this account.
+            </p>
+            <form onSubmit={handleUpdateAccount} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium mb-1">Account Name</label>
+                <input
+                  className="vf-input w-full"
+                  value={editingAcc.name}
+                  onChange={(e) => setEditingAcc({ ...editingAcc, name: e.target.value })}
+                  required
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Account Type</label>
+                  <select
+                    className="vf-input w-full"
+                    value={editingAcc.type}
+                    onChange={(e) => setEditingAcc({ ...editingAcc, type: e.target.value })}
+                  >
+                    <option value="checking">Checking</option>
+                    <option value="savings">Savings</option>
+                    <option value="credit">Credit Card</option>
+                    <option value="investment">Investment</option>
+                    <option value="loan">Loan</option>
+                    <option value="asset">Manual Asset</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Currency</label>
+                  <select
+                    className="vf-input w-full"
+                    value={editingAcc.currency}
+                    onChange={(e) => setEditingAcc({ ...editingAcc, currency: e.target.value })}
+                  >
+                    <option value="USD">USD ($)</option>
+                    <option value="INR">INR (₹)</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Current Balance</label>
+                  <input
+                    className="vf-input w-full tabular-nums"
+                    type="number"
+                    step="0.01"
+                    value={editingAcc.current_balance}
+                    onChange={(e) => setEditingAcc({ ...editingAcc, current_balance: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Last 4 Digits (optional)</label>
+                  <input
+                    className="vf-input w-full"
+                    maxLength={4}
+                    placeholder="4821"
+                    value={editingAcc.mask_last4}
+                    onChange={(e) => setEditingAcc({ ...editingAcc, mask_last4: e.target.value })}
+                  />
+                </div>
+              </div>
+              <label className="flex items-center gap-2 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editingAcc.include_in_net_worth}
+                  onChange={(e) => setEditingAcc({ ...editingAcc, include_in_net_worth: e.target.checked })}
+                />
+                Include in Net Worth
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setEditingAcc(null)} className="vf-btn-secondary">
+                  Cancel
+                </button>
+                <button type="submit" className="vf-btn-primary">
+                  Save Changes
                 </button>
               </div>
             </form>

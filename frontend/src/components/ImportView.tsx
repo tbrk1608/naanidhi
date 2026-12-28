@@ -74,6 +74,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
   const [batches, setBatches] = useState<any[]>([]);
   const [watched, setWatched] = useState<any>({ imports_dir: "/data/imports", files: [] });
   const [selectedAccountId, setSelectedAccountId] = useState("");
+  const [newAccountName, setNewAccountName] = useState("");
   const [snapshotDate, setSnapshotDate] = useState("");
   const [accountTypeOverrides, setAccountTypeOverrides] = useState<Record<string, string>>({});
   const [forcedPreset, setForcedPreset] = useState("auto");
@@ -107,6 +108,14 @@ export function ImportView({ onImported }: { onImported: () => void }) {
     loadMeta();
   }, []);
 
+  function buildCustomMappingPayload(baseMap?: any) {
+    const m = { ...(baseMap || customMap) };
+    if (newAccountName.trim()) {
+      m.institution_name = newAccountName.trim();
+    }
+    return m;
+  }
+
   async function runPreview(
     files: File[],
     overridePreset?: string,
@@ -129,7 +138,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
       const presetVal = overridePreset ?? forcedPreset;
       if (files.length === 1 && presetVal && presetVal !== "auto") fd.append("forced_preset", presetVal);
       if (files.length === 1 && (overrideMap || useCustomCsv)) {
-        fd.append("custom_mapping_json", JSON.stringify(overrideMap || customMap));
+        fd.append("custom_mapping_json", JSON.stringify(buildCustomMappingPayload(overrideMap)));
       }
       const res = await api.previewImports(fd);
       const nextPreviews = res.previews || [];
@@ -165,13 +174,16 @@ export function ImportView({ onImported }: { onImported: () => void }) {
       const fd = new FormData();
       selectedFiles.forEach((f) => fd.append("files", f));
       if (selectedFiles.length === 1 && selectedAccountId) fd.append("account_id", selectedAccountId);
+      if (selectedFiles.length === 1 && !selectedAccountId && newAccountName.trim()) {
+        fd.append("create_account_name", newAccountName.trim());
+      }
       if (selectedFiles.length === 1 && snapshotDate) fd.append("snapshot_date", snapshotDate);
       if (Object.keys(accountTypeOverrides).length > 0) {
         fd.append("account_types_json", JSON.stringify(accountTypeOverrides));
       }
       if (selectedFiles.length === 1 && forcedPreset !== "auto") fd.append("forced_preset", forcedPreset);
       if (selectedFiles.length === 1 && useCustomCsv) {
-        fd.append("custom_mapping_json", JSON.stringify(customMap));
+        fd.append("custom_mapping_json", JSON.stringify(buildCustomMappingPayload()));
       }
       const res = await api.commitImports(fd);
       setCommitResult(res.results || []);
@@ -179,6 +191,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
       setSelectedFiles([]);
       setPreviews([]);
       setLocalCsvHeaders([]);
+      setNewAccountName("");
       setForcedPreset("auto");
       setAccountTypeOverrides({});
       await loadMeta();
@@ -200,6 +213,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
     const arr = Array.from(fileList);
     setSelectedFiles(arr);
     setSelectedAccountId("");
+    setNewAccountName("");
     setSnapshotDate("");
     setAccountTypeOverrides({});
     setForcedPreset("auto");
@@ -418,7 +432,32 @@ export function ImportView({ onImported }: { onImported: () => void }) {
           </div>
 
           {useCustomCsv && singleHeaders.length > 0 && (
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 pt-2 border-t" style={{ borderColor: "var(--vf-border)" }}>
+            <div className="space-y-3 pt-2 border-t" style={{ borderColor: "var(--vf-border)" }}>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                {!selectedAccountId && (
+                  <div className="md:col-span-2">
+                    <label className="block text-[11px] font-medium mb-1">New Account Name (optional)</label>
+                    <input
+                      className="vf-input w-full text-xs"
+                      placeholder="e.g. IDFC First Savings or HDFC Card"
+                      value={newAccountName}
+                      onChange={(e) => setNewAccountName(e.target.value)}
+                    />
+                  </div>
+                )}
+                <div>
+                  <label className="block text-[11px] font-medium mb-1">Statement Currency</label>
+                  <select
+                    className="vf-input w-full text-xs"
+                    value={customMap.currency}
+                    onChange={(e) => setCustomMap({ ...customMap, currency: e.target.value })}
+                  >
+                    <option value="USD">USD ($)</option>
+                    <option value="INR">INR (₹)</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
               {[
                 ["date_col", "Date Column"],
                 ["description_col", "Description Column"],
@@ -469,6 +508,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
                 >
                   Re-preview Mapping
                 </button>
+              </div>
               </div>
             </div>
           )}

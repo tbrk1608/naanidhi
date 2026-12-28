@@ -4,7 +4,7 @@ import uuid
 from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
@@ -123,9 +123,20 @@ def update_account(
     if not acc:
         raise HTTPException(status_code=404, detail="Account not found.")
     data = payload.model_dump(exclude_unset=True)
+    old_currency = (acc.currency or "USD").upper()
+    if "currency" in data and data["currency"]:
+        data["currency"] = data["currency"].upper()
     balance_changed = "current_balance" in data and data["current_balance"] != acc.current_balance
+    currency_changed = "currency" in data and data["currency"] and data["currency"] != old_currency
     for k, v in data.items():
         setattr(acc, k, v)
+    if currency_changed:
+        db.execute(
+            update(Transaction).where(Transaction.account_id == acc.id).values(currency=acc.currency)
+        )
+        db.execute(
+            update(BalanceSnapshot).where(BalanceSnapshot.account_id == acc.id).values(currency=acc.currency)
+        )
     if balance_changed:
         today = date.today()
         snap = db.scalar(
@@ -135,6 +146,7 @@ def update_account(
         )
         if snap:
             snap.balance = acc.current_balance
+            snap.currency = acc.currency
             snap.source = "manual"
         else:
             db.add(
