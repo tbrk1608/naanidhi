@@ -16,7 +16,7 @@ import {
   CalendarClock,
 } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
-import { formatMoney, formatShortDate } from "@/lib/format";
+import { formatFullDate, formatMoney, formatShortDate } from "@/lib/format";
 
 interface OverviewProps {
   displayCurrency: DisplayCurrency;
@@ -79,8 +79,8 @@ export function OverviewView({ displayCurrency, regionFilter, onNavigate }: Over
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: "var(--vf-ink-muted)" }}>
         <span>
           Overview as of{" "}
-          <strong style={{ color: "var(--vf-ink-secondary)" }}>
-            {formatShortDate(data.as_of_date || new Date().toISOString().slice(0, 10))}
+          <strong style={{ color: "var(--vf-ink)" }}>
+            {formatFullDate(data.as_of_date || new Date().toISOString().slice(0, 10))}
           </strong>
         </span>
         <span className="tabular-nums">1 USD = ₹{Number(data.usd_to_inr_rate).toFixed(2)}</span>

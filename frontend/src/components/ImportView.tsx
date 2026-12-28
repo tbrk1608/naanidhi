@@ -2,12 +2,14 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   FileSpreadsheet,
   FolderOpen,
   RotateCcw,
   Sliders,
   Upload,
+  X,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
@@ -72,6 +74,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
     if (!files.length) return;
     setBusy(true);
     setCommitResult(null);
+    setErrors([]);
     try {
       const fd = new FormData();
       files.forEach((f) => fd.append("files", f));
@@ -102,6 +105,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
   async function handleCommit() {
     if (!selectedFiles.length) return;
     setBusy(true);
+    setErrors([]);
     try {
       const fd = new FormData();
       selectedFiles.forEach((f) => fd.append("files", f));
@@ -122,6 +126,13 @@ export function ImportView({ onImported }: { onImported: () => void }) {
       setAccountTypeOverrides({});
       await loadMeta();
       onImported();
+    } catch (err) {
+      setErrors([
+        {
+          filename: selectedFiles.map((f) => f.name).join(", "),
+          error: err instanceof Error ? err.message : "Import failed.",
+        },
+      ]);
     } finally {
       setBusy(false);
     }
@@ -208,14 +219,31 @@ export function ImportView({ onImported }: { onImported: () => void }) {
         </div>
       )}
 
-      {/* Parse Errors */}
+      {/* Parse / Import Errors */}
       {errors.length > 0 && (
         <div
-          className="vf-card p-4 space-y-1 text-xs"
-          style={{ backgroundColor: "var(--vf-negative-soft)", color: "var(--vf-negative)" }}
+          className="vf-card p-5 space-y-2 text-xs"
+          style={{
+            backgroundColor: "var(--vf-negative-soft)",
+            borderColor: "var(--vf-negative)",
+            color: "var(--vf-negative)",
+          }}
         >
+          <div className="flex items-center justify-between gap-2 font-semibold text-sm">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              Import Failed ({errors.length} file{errors.length > 1 ? "s" : ""})
+            </span>
+            <button
+              onClick={() => setErrors([])}
+              className="p-1 rounded hover:opacity-75 cursor-pointer"
+              title="Dismiss error"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
           {errors.map((e, i) => (
-            <div key={i}>
+            <div key={i} className="leading-relaxed">
               <strong>{e.filename}:</strong> {e.error}
             </div>
           ))}
@@ -533,9 +561,40 @@ export function ImportView({ onImported }: { onImported: () => void }) {
               <FolderOpen className="w-4 h-4" style={{ color: "var(--vf-brand)" }} />
               <h3 className="text-base font-semibold">Watched Local Folder</h3>
             </div>
-            <button onClick={loadMeta} className="vf-btn-secondary text-xs py-1 px-2.5">
-              Refresh
-            </button>
+            <div className="flex items-center gap-2">
+              {watched.files.some((f: any) => !f.already_imported) && (
+                <button
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setErrors([]);
+                    setCommitResult(null);
+                    try {
+                      const res = await api.ingestAllWatchedFiles();
+                      if (res.imported?.length) setCommitResult(res.imported);
+                      if (res.errors?.length) setErrors(res.errors);
+                      await loadMeta();
+                      onImported();
+                    } catch (err) {
+                      setErrors([
+                        {
+                          filename: "./imports",
+                          error: err instanceof Error ? err.message : "Failed to import watched folder files.",
+                        },
+                      ]);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="vf-btn-primary text-xs py-1 px-2.5"
+                >
+                  Import All New
+                </button>
+              )}
+              <button onClick={loadMeta} className="vf-btn-secondary text-xs py-1 px-2.5">
+                Refresh
+              </button>
+            </div>
           </div>
           <p className="text-xs mb-4" style={{ color: "var(--vf-ink-muted)" }}>
             Drop bank exports into <code>./imports</code> on your laptop (mounted to <code>{watched.imports_dir}</code>) for one-click ingestion.
@@ -553,11 +612,26 @@ export function ImportView({ onImported }: { onImported: () => void }) {
                   </span>
                 ) : (
                   <button
+                    disabled={busy}
                     onClick={async () => {
-                      const res = await api.ingestWatchedFile(f.filename);
-                      setCommitResult([res]);
-                      await loadMeta();
-                      onImported();
+                      setBusy(true);
+                      setErrors([]);
+                      setCommitResult(null);
+                      try {
+                        const res = await api.ingestWatchedFile(f.filename);
+                        setCommitResult([res]);
+                        await loadMeta();
+                        onImported();
+                      } catch (err) {
+                        setErrors([
+                          {
+                            filename: f.filename,
+                            error: err instanceof Error ? err.message : `Failed to import ${f.filename}.`,
+                          },
+                        ]);
+                      } finally {
+                        setBusy(false);
+                      }
                     }}
                     className="vf-btn-primary text-xs py-1 px-2.5"
                   >

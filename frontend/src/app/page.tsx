@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeftRight,
   BarChart3,
   CalendarClock,
@@ -17,6 +18,7 @@ import {
   Sun,
   TrendingUp,
   Upload,
+  X,
 } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { AccountsView } from "@/components/AccountsView";
@@ -57,24 +59,37 @@ export default function VaultFlowApp() {
   const [refreshTick, setRefreshTick] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
+  const [refreshErrors, setRefreshErrors] = useState<Array<{ filename: string; error: string }>>([]);
 
   async function handleRefreshFromFolder() {
     setRefreshing(true);
     setRefreshNote(null);
+    setRefreshErrors([]);
     try {
       const res = await api.ingestAllWatchedFiles();
       const count = res.imported?.length || 0;
-      const errCount = res.errors?.length || 0;
-      if (count > 0) {
+      const errs: Array<{ filename: string; error: string }> = res.errors || [];
+      if (errs.length > 0) {
+        setRefreshErrors(errs);
+      }
+      if (count > 0 && errs.length > 0) {
+        setRefreshNote(`Imported ${count} file(s); ${errs.length} failed`);
+      } else if (count > 0) {
         setRefreshNote(`Imported ${count} new file(s) from ./imports`);
-      } else if (errCount > 0) {
-        setRefreshNote(`${errCount} file error(s) in ./imports`);
+      } else if (errs.length > 0) {
+        setRefreshNote(`${errs.length} file(s) failed to import`);
       } else {
         setRefreshNote("Up to date");
       }
       setRefreshTick((t) => t + 1);
-      setTimeout(() => setRefreshNote(null), 4000);
-    } catch {
+      setTimeout(() => setRefreshNote(null), 5000);
+    } catch (err) {
+      setRefreshErrors([
+        {
+          filename: "./imports refresh",
+          error: err instanceof Error ? err.message : "Failed to refresh from local imports folder.",
+        },
+      ]);
       setRefreshTick((t) => t + 1);
     } finally {
       setRefreshing(false);
@@ -272,6 +287,38 @@ export default function VaultFlowApp() {
             )}
           </div>
         </header>
+
+        {refreshErrors.length > 0 && (
+          <div className="px-6 pt-4 max-w-7xl w-full mx-auto">
+            <div
+              className="vf-card p-4 space-y-1.5 text-xs"
+              style={{
+                backgroundColor: "var(--vf-negative-soft)",
+                borderColor: "var(--vf-negative)",
+                color: "var(--vf-negative)",
+              }}
+            >
+              <div className="flex items-center justify-between gap-2 font-semibold text-sm">
+                <span className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  Import failed for {refreshErrors.length} file{refreshErrors.length > 1 ? "s" : ""} in ./imports
+                </span>
+                <button
+                  onClick={() => setRefreshErrors([])}
+                  className="p-1 rounded hover:opacity-75 cursor-pointer"
+                  title="Dismiss"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              {refreshErrors.map((e, idx) => (
+                <div key={idx} className="leading-relaxed">
+                  <strong>{e.filename}:</strong> {e.error}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         <main className="p-6 max-w-7xl w-full mx-auto flex-1" key={refreshTick}>
           {activeTab === "overview" && (

@@ -642,6 +642,8 @@ def rollback_import_batch(db: Session, batch_id: uuid.UUID) -> dict[str, Any]:
 
     batch.status = "rolled_back"
     db.commit()
+    if txs:
+        detect_recurring_series(db)
     return {
         "batch_id": str(batch.id),
         "deleted_transactions": len(txs),

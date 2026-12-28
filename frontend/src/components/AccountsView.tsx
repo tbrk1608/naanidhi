@@ -25,6 +25,7 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
   const [months, setMonths] = useState(6);
   const [showAdd, setShowAdd] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<{ id: string; name: string; txCount: number } | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const [newAcc, setNewAcc] = useState({
     institution_id: "",
@@ -55,21 +56,43 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
 
   async function handleCreateAccount(e: React.FormEvent) {
     e.preventDefault();
-    await api.createAccount(newAcc, displayCurrency);
-    setShowAdd(false);
-    setNewAcc((prev) => ({ ...prev, name: "", mask_last4: "", current_balance: "0.00" }));
-    load();
+    setActionError(null);
+    try {
+      await api.createAccount(newAcc, displayCurrency);
+      setShowAdd(false);
+      setNewAcc((prev) => ({ ...prev, name: "", mask_last4: "", current_balance: "0.00" }));
+      load();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to create account.");
+    }
   }
 
   async function handleDeleteAccount() {
     if (!confirmDelete) return;
-    await api.deleteAccount(confirmDelete.id);
-    setConfirmDelete(null);
-    load();
+    setActionError(null);
+    try {
+      await api.deleteAccount(confirmDelete.id);
+      setConfirmDelete(null);
+      load();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to delete account.");
+      setConfirmDelete(null);
+    }
   }
 
   return (
     <div className="space-y-6">
+      {actionError && (
+        <div
+          className="vf-card p-3.5 text-xs flex items-center justify-between gap-3"
+          style={{ backgroundColor: "var(--vf-negative-soft)", color: "var(--vf-negative)" }}
+        >
+          <span>{actionError}</span>
+          <button onClick={() => setActionError(null)} className="underline text-[11px] cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
       {/* Net Worth Header & Chart */}
       {nw && (
         <div className="vf-card p-6">

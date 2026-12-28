@@ -218,6 +218,26 @@ def delete_account(account_id: uuid.UUID, db: Session = Depends(get_db)) -> dict
     acc = db.get(Account, account_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Account not found.")
+
+    # Unlink transfer partners on surviving accounts before cascade deletion
+    acct_tx_ids = list(
+        db.scalars(select(Transaction.id).where(Transaction.account_id == account_id)).all()
+    )
+    if acct_tx_ids:
+        partners = list(
+            db.scalars(select(Transaction).where(Transaction.transfer_pair_id.in_(acct_tx_ids))).all()
+        )
+        acct_tx_id_set = set(acct_tx_ids)
+        for p in partners:
+            p.transfer_pair_id = None
+            if p.id not in acct_tx_id_set:
+                p.is_transfer = False
+
     db.delete(acc)
     db.commit()
+
+    # Clean up any recurring series whose transactions belonged to the deleted account
+    from app.services.recurring import detect_recurring_series
+
+    detect_recurring_series(db)
     return {"deleted": True}

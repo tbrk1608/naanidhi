@@ -541,14 +541,17 @@ def compute_dashboard_overview(
         for t in recent_txs
     ]
 
-    # Determine latest "as of" date across transactions and balance snapshots
+    # Determine latest "as of" date across transactions, balance snapshots, and holdings
     latest_tx_date = db.scalars(
         select(Transaction.posted_date).order_by(desc(Transaction.posted_date)).limit(1)
     ).first()
     latest_snap_date = db.scalars(
         select(BalanceSnapshot.snapshot_date).order_by(desc(BalanceSnapshot.snapshot_date)).limit(1)
     ).first()
-    as_of_candidates = [d for d in (latest_tx_date, latest_snap_date) if d is not None]
+    latest_holding_date = db.scalars(
+        select(InvestmentHolding.snapshot_date).order_by(desc(InvestmentHolding.snapshot_date)).limit(1)
+    ).first()
+    as_of_candidates = [d for d in (latest_tx_date, latest_snap_date, latest_holding_date) if d is not None]
     as_of_date = max(as_of_candidates) if as_of_candidates else today
 
     return {
@@ -831,15 +834,22 @@ def compute_investments_overview(
         "Target Date Fund": "#059669",
         "Bonds / Fixed Income": "#B45309",
         "Cash / Money Market": "#64748B",
+        "Manual & Liquid Assets": "#D97706",
     }
+    alloc_totals = dict(alloc_map)
+    alloc_denom = total_holdings_val
+    if not account_id and manual_assets_total > 0:
+        alloc_totals["Manual & Liquid Assets"] = alloc_totals.get("Manual & Liquid Assets", Decimal("0.00")) + manual_assets_total
+        alloc_denom += manual_assets_total
+
     allocation = [
         {
             "asset_class": k,
             "amount": float(v.quantize(Decimal("0.01"))),
-            "weight_pct": round(float(v / total_holdings_val * 100), 1) if total_holdings_val > 0 else 0.0,
+            "weight_pct": round(float(v / alloc_denom * 100), 1) if alloc_denom > 0 else 0.0,
             "color": alloc_colors.get(k, "#475569"),
         }
-        for k, v in sorted(alloc_map.items(), key=lambda x: x[1], reverse=True)
+        for k, v in sorted(alloc_totals.items(), key=lambda x: x[1], reverse=True)
     ]
 
     recent_activity = [

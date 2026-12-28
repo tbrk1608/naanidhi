@@ -175,3 +175,14 @@ def test_ofx_qfx_and_custom_csv():
     )
     assert stmt_c.transactions[0].amount == Decimal("-250.00")
     assert stmt_c.currency == "INR"
+
+
+def test_pdf_failure_produces_clear_error_message():
+    import pytest
+
+    with pytest.raises(ValueError, match="not a valid PDF"):
+        detect_and_parse("broken_statement.pdf", b"not actually a pdf")
+
+    empty_csv = b"Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #\n"
+    with pytest.raises(ValueError, match="0 transactions"):
+        detect_and_parse("empty_chase.csv", empty_csv)

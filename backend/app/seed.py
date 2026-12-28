@@ -471,13 +471,25 @@ def seed_demo_data(db: Session, force: bool = False) -> bool:
 
 
 def clear_all_user_data(db: Session) -> None:
-    """Clear transactions, accounts, budgets, and recurring series while preserving user rules and demo flag reset."""
+    """Clear transactions, accounts, budgets, import batches, and recurring series while preserving user rules."""
+    from app.models import AiConversationMessage, ImportBatch
+
     db.query(Transaction).delete()
     db.query(RecurringSeries).delete()
     db.query(Budget).delete()
     db.query(InvestmentHolding).delete()
     db.query(BalanceSnapshot).delete()
+    db.query(ImportBatch).delete()
+    db.query(AiConversationMessage).delete()
     db.query(Account).delete()
+
+    # Keep all user rules intact, removing only dangling account_id filters for deleted accounts
+    for rule in db.scalars(select(Rule)).all():
+        if rule.conditions and "account_id" in rule.conditions:
+            cleaned_cond = dict(rule.conditions)
+            cleaned_cond.pop("account_id", None)
+            rule.conditions = cleaned_cond
+
     for inst in db.scalars(select(Institution)).all():
         inst.last_imported_at = None
     cfg = db.get(AppSetting, "app_config")

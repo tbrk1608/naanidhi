@@ -35,7 +35,16 @@ const RANGE_OPTIONS = [
   { label: "ALL", months: 0 },
 ];
 
-const MANUAL_ASSET_PRESETS = ["Gold", "Silver", "Land / Plot", "Real Estate", "Fixed Deposit", "Other Asset"];
+const MANUAL_ASSET_PRESETS = [
+  "Free Cash",
+  "Gold",
+  "Silver",
+  "Land / Plot",
+  "Real Estate",
+  "Fixed Deposit",
+  "Crypto",
+  "Other Asset",
+];
 
 export function InvestmentsView({
   displayCurrency,
@@ -47,11 +56,12 @@ export function InvestmentsView({
   const [institutions, setInstitutions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [assetError, setAssetError] = useState<string | null>(null);
 
   const [showAddAsset, setShowAddAsset] = useState(false);
   const [assetForm, setAssetForm] = useState({
     name: "",
-    category_label: "Gold",
+    category_label: "Free Cash",
     value: "",
     currency: displayCurrency as string,
   });
@@ -61,6 +71,7 @@ export function InvestmentsView({
     currency: string;
     value: string;
   } | null>(null);
+  const [confirmDeleteAsset, setConfirmDeleteAsset] = useState<{ id: string; name: string } | null>(null);
 
   async function load() {
     setLoading(true);
@@ -100,40 +111,63 @@ export function InvestmentsView({
 
   async function handleAddManualAsset(e: React.FormEvent) {
     e.preventDefault();
-    const instId = await ensureManualInstitutionId();
-    const trimmed = assetForm.name.trim();
-    const finalName = trimmed || assetForm.category_label;
-    await api.createAccount(
-      {
-        institution_id: instId,
-        name: finalName,
-        type: "asset",
-        current_balance: assetForm.value,
-        currency: assetForm.currency,
-        include_in_net_worth: true,
-      },
-      displayCurrency
-    );
-    setShowAddAsset(false);
-    setAssetForm({ name: "", category_label: "Gold", value: "", currency: displayCurrency });
-    await load();
+    setAssetError(null);
+    try {
+      const instId = await ensureManualInstitutionId();
+      const trimmed = assetForm.name.trim();
+      const finalName = trimmed || assetForm.category_label;
+      await api.createAccount(
+        {
+          institution_id: instId,
+          name: finalName,
+          type: "asset",
+          current_balance: assetForm.value,
+          currency: assetForm.currency,
+          include_in_net_worth: true,
+        },
+        displayCurrency
+      );
+      setShowAddAsset(false);
+      setAssetForm({ name: "", category_label: "Free Cash", value: "", currency: displayCurrency });
+      await load();
+    } catch (err) {
+      setAssetError(err instanceof Error ? err.message : "Unable to save manual asset.");
+    }
   }
 
   async function handleUpdateManualAsset(e: React.FormEvent) {
     e.preventDefault();
     if (!editingAsset) return;
-    await api.recordSnapshot(
-      editingAsset.id,
-      new Date().toISOString().slice(0, 10),
-      editingAsset.value
-    );
-    setEditingAsset(null);
-    await load();
+    setAssetError(null);
+    try {
+      await api.updateAccount(
+        editingAsset.id,
+        { name: editingAsset.name.trim() || "Manual Asset", currency: editingAsset.currency },
+        displayCurrency
+      );
+      await api.recordSnapshot(
+        editingAsset.id,
+        new Date().toISOString().slice(0, 10),
+        editingAsset.value
+      );
+      setEditingAsset(null);
+      await load();
+    } catch (err) {
+      setAssetError(err instanceof Error ? err.message : "Unable to update manual asset.");
+    }
   }
 
-  async function handleDeleteManualAsset(id: string) {
-    await api.deleteAccount(id);
-    await load();
+  async function handleDeleteManualAsset() {
+    if (!confirmDeleteAsset) return;
+    setAssetError(null);
+    try {
+      await api.deleteAccount(confirmDeleteAsset.id);
+      setConfirmDeleteAsset(null);
+      await load();
+    } catch (err) {
+      setAssetError(err instanceof Error ? err.message : "Unable to delete manual asset.");
+      setConfirmDeleteAsset(null);
+    }
   }
 
   if (loading && !data) {
@@ -410,16 +444,16 @@ export function InvestmentsView({
         </div>
       </div>
 
-      {/* Manual Assets (Gold, Silver, Land, etc.) */}
+      {/* Manual & Liquid Assets (Free Cash, Gold, Silver, Land, etc.) */}
       <div className="vf-card p-6">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div>
             <h2 className="text-base font-semibold tracking-tight flex items-center gap-2">
               <Gem className="w-4 h-4" style={{ color: "#B45309" }} />
-              Manual Assets (Gold, Silver, Land, Real Estate)
+              Manual &amp; Liquid Assets (Free Cash, Gold, Silver, Land, Real Estate)
             </h2>
             <p className="text-xs mt-0.5 tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>
-              Total: <strong>{formatMoney(manualTotal, displayCurrency)}</strong> · Automatically included in your Net Worth
+              Total: <strong>{formatMoney(manualTotal, displayCurrency)}</strong> · Automatically included in your Portfolio &amp; Net Worth
             </p>
           </div>
           <button
@@ -432,6 +466,18 @@ export function InvestmentsView({
             <Plus className="w-3.5 h-3.5" /> Add Asset
           </button>
         </div>
+
+        {assetError && (
+          <div
+            className="mb-3 p-3 rounded-lg text-xs flex items-center justify-between gap-2"
+            style={{ backgroundColor: "var(--vf-negative-soft)", color: "var(--vf-negative)" }}
+          >
+            <span>{assetError}</span>
+            <button onClick={() => setAssetError(null)} className="underline text-[11px] cursor-pointer">
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {manualAssets.length > 0 ? (
           <div className="overflow-x-auto">
@@ -461,7 +507,7 @@ export function InvestmentsView({
                     </td>
                     <td className="text-right whitespace-nowrap">
                       <button
-                        title="Update value"
+                        title="Edit asset"
                         onClick={() =>
                           setEditingAsset({
                             id: a.id,
@@ -476,7 +522,7 @@ export function InvestmentsView({
                       </button>
                       <button
                         title="Delete asset"
-                        onClick={() => handleDeleteManualAsset(a.id)}
+                        onClick={() => setConfirmDeleteAsset({ id: a.id, name: a.name })}
                         className="vf-btn-secondary p-1.5"
                         style={{ color: "var(--vf-negative)" }}
                       >
@@ -490,7 +536,7 @@ export function InvestmentsView({
           </div>
         ) : (
           <p className="text-xs py-4 text-center" style={{ color: "var(--vf-ink-muted)" }}>
-            No manual assets added yet. Add gold, silver, land, fixed deposits, or real estate to track them alongside your investments.
+            No manual assets added yet. Add free cash, gold, silver, land, fixed deposits, or real estate to track them alongside your investments.
           </p>
         )}
       </div>
@@ -677,9 +723,9 @@ export function InvestmentsView({
       {showAddAsset && (
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
           <div className="vf-card w-full max-w-md p-6">
-            <h3 className="text-base font-semibold mb-1">Add Manual Asset</h3>
+            <h3 className="text-base font-semibold mb-1">Add Manual / Liquid Asset</h3>
             <p className="text-xs mb-4" style={{ color: "var(--vf-ink-muted)" }}>
-              Track physical or illiquid assets like gold, silver, land, or real estate.
+              Track liquid cash, physical gold/silver, land, fixed deposits, crypto, or real estate.
             </p>
             <form onSubmit={handleAddManualAsset} className="space-y-3.5">
               <div>
@@ -690,11 +736,15 @@ export function InvestmentsView({
                       type="button"
                       key={preset}
                       onClick={() =>
-                        setAssetForm((f) => ({
-                          ...f,
-                          category_label: preset,
-                          name: f.name || preset,
-                        }))
+                        setAssetForm((f) => {
+                          const isDefaultOrEmpty =
+                            !f.name.trim() || MANUAL_ASSET_PRESETS.includes(f.name.trim());
+                          return {
+                            ...f,
+                            category_label: preset,
+                            name: isDefaultOrEmpty ? preset : f.name,
+                          };
+                        })
                       }
                       className={
                         assetForm.category_label === preset
@@ -711,7 +761,7 @@ export function InvestmentsView({
                 <label className="block text-xs font-medium mb-1">Asset Name</label>
                 <input
                   className="vf-input w-full"
-                  placeholder="e.g. Gold (24K coins), Hyderabad Plot"
+                  placeholder="e.g. Free Cash (Home Safe), Gold 24K Coins, Hyderabad Plot"
                   value={assetForm.name}
                   onChange={(e) => setAssetForm({ ...assetForm, name: e.target.value })}
                   required
@@ -756,34 +806,89 @@ export function InvestmentsView({
         </div>
       )}
 
-      {/* Update Manual Asset Value Modal */}
+      {/* Edit Manual Asset Modal */}
       {editingAsset && (
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
           <div className="vf-card w-full max-w-sm p-6">
-            <h3 className="text-base font-semibold mb-1">Update Asset Value</h3>
+            <h3 className="text-base font-semibold mb-1">Edit Manual Asset</h3>
             <p className="text-xs mb-4" style={{ color: "var(--vf-ink-muted)" }}>
-              {editingAsset.name} ({editingAsset.currency}) — records a valuation snapshot for today.
+              Updates asset details and records a valuation snapshot for today.
             </p>
-            <form onSubmit={handleUpdateManualAsset} className="space-y-4">
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                className="vf-input w-full tabular-nums text-base"
-                value={editingAsset.value}
-                onChange={(e) => setEditingAsset({ ...editingAsset, value: e.target.value })}
-                autoFocus
-                required
-              />
-              <div className="flex justify-end gap-2">
+            <form onSubmit={handleUpdateManualAsset} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium mb-1">Asset Name</label>
+                <input
+                  type="text"
+                  className="vf-input w-full"
+                  value={editingAsset.name}
+                  onChange={(e) => setEditingAsset({ ...editingAsset, name: e.target.value })}
+                  required
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Current Value</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="vf-input w-full tabular-nums"
+                    value={editingAsset.value}
+                    onChange={(e) => setEditingAsset({ ...editingAsset, value: e.target.value })}
+                    autoFocus
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Currency</label>
+                  <select
+                    className="vf-input w-full"
+                    value={editingAsset.currency}
+                    onChange={(e) => setEditingAsset({ ...editingAsset, currency: e.target.value })}
+                  >
+                    <option value="USD">USD ($)</option>
+                    <option value="INR">INR (₹)</option>
+                  </select>
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
                 <button type="button" onClick={() => setEditingAsset(null)} className="vf-btn-secondary">
                   Cancel
                 </button>
                 <button type="submit" className="vf-btn-primary">
-                  Save Value
+                  Save Changes
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Manual Asset Confirmation Modal */}
+      {confirmDeleteAsset && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+          <div className="vf-card w-full max-w-sm p-6">
+            <h3 className="text-base font-semibold mb-1">Delete Manual Asset</h3>
+            <p className="text-xs mb-5" style={{ color: "var(--vf-ink-muted)" }}>
+              Remove <strong>{confirmDeleteAsset.name}</strong> and its valuation history from your portfolio and Net Worth?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteAsset(null)}
+                className="vf-btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteManualAsset}
+                className="vf-btn-primary"
+                style={{ backgroundColor: "var(--vf-negative)" }}
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Delete Asset
+              </button>
+            </div>
           </div>
         </div>
       )}

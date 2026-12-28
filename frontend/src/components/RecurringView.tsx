@@ -12,6 +12,8 @@ interface RecurringViewProps {
 export function RecurringView({ displayCurrency }: RecurringViewProps) {
   const [items, setItems] = useState<any[]>([]);
   const [scanning, setScanning] = useState(false);
+  const [scanNote, setScanNote] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
 
   async function load() {
     const res = await api.listRecurring(displayCurrency);
@@ -24,9 +26,18 @@ export function RecurringView({ displayCurrency }: RecurringViewProps) {
 
   async function handleRescan() {
     setScanning(true);
+    setScanNote(null);
+    setScanError(null);
     try {
-      await api.detectRecurring();
+      const res = await api.detectRecurring();
       await load();
+      const detected = res?.detected_count ?? 0;
+      const removed = res?.removed_count ?? 0;
+      setScanNote(
+        `Re-scan complete: ${detected} active recurring series${removed > 0 ? ` (${removed} stale removed)` : ""}.`
+      );
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : "Failed to re-scan recurring transactions.");
     } finally {
       setScanning(false);
     }
@@ -71,6 +82,30 @@ export function RecurringView({ displayCurrency }: RecurringViewProps) {
           {scanning ? "Scanning..." : "Re-scan Transactions"}
         </button>
       </div>
+
+      {scanNote && (
+        <div
+          className="vf-card p-3.5 text-xs flex items-center justify-between gap-2"
+          style={{ backgroundColor: "var(--vf-brand-soft)", color: "var(--vf-brand)" }}
+        >
+          <span>{scanNote}</span>
+          <button onClick={() => setScanNote(null)} className="underline text-[11px] cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {scanError && (
+        <div
+          className="vf-card p-3.5 text-xs flex items-center justify-between gap-2"
+          style={{ backgroundColor: "var(--vf-negative-soft)", color: "var(--vf-negative)" }}
+        >
+          <span>{scanError}</span>
+          <button onClick={() => setScanError(null)} className="underline text-[11px] cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Price Hike Alerts */}
       {priceHikes.length > 0 && (

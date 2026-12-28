@@ -7,7 +7,7 @@ from decimal import Decimal
 from statistics import median
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.models import RecurringSeries, Transaction
 
@@ -32,8 +32,36 @@ def _classify_cadence(median_gap: float) -> tuple[str, int] | None:
     return None
 
 
-def detect_recurring_series(db: Session) -> list[RecurringSeries]:
-    """Scan non-transfer outflows to detect subscriptions, rent, utilities, and price hikes."""
+def detect_recurring_series(
+    db: Session,
+    clear_existing: bool = False,
+) -> tuple[list[RecurringSeries], int]:
+    """Scan non-transfer outflows to detect subscriptions, rent, utilities, and price hikes.
+
+    Returns (active_or_updated_series, removed_count).
+    When clear_existing=True (manual Re-scan), rebuilds all non-dismissed recurring series from
+    scratch so stale/edited/deleted/transfer-categorized items are cleanly removed.
+    """
+    # Always unlink ALL transactions first (including transfers/excluded/edited rows)
+    db.query(Transaction).update({Transaction.recurring_series_id: None})
+
+    existing_all = list(db.scalars(select(RecurringSeries)).all())
+    existing_by_pattern = {r.merchant_pattern: r for r in existing_all}
+    dismissed_patterns = {r.merchant_pattern for r in existing_all if r.status == "dismissed"}
+    paused_patterns = {r.merchant_pattern for r in existing_all if r.status == "paused"}
+
+    removed_count = 0
+    if clear_existing:
+        for existing in existing_all:
+            if existing.status != "dismissed":
+                db.delete(existing)
+                removed_count += 1
+        db.flush()
+        existing_by_pattern = {
+            r.merchant_pattern: r
+            for r in db.scalars(select(RecurringSeries)).all()
+        }
+
     txs = list(
         db.scalars(
             select(Transaction)
@@ -42,9 +70,13 @@ def detect_recurring_series(db: Session) -> list[RecurringSeries]:
                 Transaction.is_excluded.is_(False),
                 Transaction.amount < 0,
             )
+            .options(selectinload(Transaction.category))
             .order_by(Transaction.posted_date.asc())
         ).all()
     )
+
+    # Exclude transactions categorized under Transfer (e.g. unpaired credit card payments)
+    txs = [t for t in txs if not (t.category and t.category.group_name == "Transfer")]
 
     groups: dict[tuple[str, str], list[Transaction]] = defaultdict(list)
     for tx in txs:
@@ -53,21 +85,14 @@ def detect_recurring_series(db: Session) -> list[RecurringSeries]:
             continue
         groups[(key, tx.currency)].append(tx)
 
-    existing_by_pattern = {
-        r.merchant_pattern: r for r in db.scalars(select(RecurringSeries)).all()
-    }
-
-    # Clear previous links so stale transactions don't stay attached after deletions/rescan
-    for tx in txs:
-        tx.recurring_series_id = None
-
+    today = date.today()
     updated: list[RecurringSeries] = []
     seen_patterns: set[str] = set()
+
     for (pattern, currency), items in groups.items():
         if len(items) < 2:
             continue
 
-        # Sort ascending and deduplicate same-day occurrences
         items.sort(key=lambda t: t.posted_date)
         gaps = [
             (items[i].posted_date - items[i - 1].posted_date).days
@@ -83,17 +108,14 @@ def detect_recurring_series(db: Session) -> list[RecurringSeries]:
             continue
         cadence, period_days = cadence_info
 
-        # Require >=3 occurrences for weekly/biweekly, >=2 for monthly+
         if cadence in ("weekly", "biweekly") and len(items) < 3:
             continue
 
-        # Check gap regularity & amount consistency
         amounts = [abs(Decimal(t.amount)) for t in items]
         med_amt = Decimal(str(median([float(a) for a in amounts]))).quantize(Decimal("0.01"))
         if med_amt <= 0:
             continue
 
-        # Reject highly erratic non-recurring merchants (e.g. random Amazon or grocery trips)
         amount_ratios = [abs(a - med_amt) / med_amt for a in amounts]
         consistent_ratio = sum(1 for r in amount_ratios if r <= Decimal("0.35")) / len(amount_ratios)
         if consistent_ratio < 0.70:
@@ -105,8 +127,12 @@ def detect_recurring_series(db: Session) -> list[RecurringSeries]:
             continue
 
         latest = items[-1]
+        # Skip stale/cancelled series that have not appeared recently
+        stale_days = 450 if cadence == "annual" else max(95, int(period_days * 2.5))
+        if (today - latest.posted_date).days > stale_days:
+            continue
+
         latest_amt = abs(Decimal(latest.amount))
-        # Compare latest amount against earlier baseline to flag subscription price increases
         earlier_amts = [abs(Decimal(t.amount)) for t in items[:-1]]
         prev_baseline = Decimal(str(median([float(a) for a in earlier_amts]))).quantize(Decimal("0.01"))
         price_changed = (
@@ -117,17 +143,24 @@ def detect_recurring_series(db: Session) -> list[RecurringSeries]:
         )
 
         next_due = latest.posted_date + timedelta(days=period_days)
-        while next_due < date.today() - timedelta(days=7):
+        while next_due < today - timedelta(days=7):
             next_due += timedelta(days=period_days)
 
         confidence = round(min(0.99, 0.55 + 0.25 * consistent_ratio + 0.20 * regular_gaps), 2)
         unique_pattern = f"{pattern}:{currency}"
         seen_patterns.add(unique_pattern)
+
+        if unique_pattern in dismissed_patterns:
+            continue
+
         series = existing_by_pattern.get(unique_pattern)
+        desired_status = (
+            "paused"
+            if unique_pattern in paused_patterns
+            else ("price_changed" if price_changed else "active")
+        )
 
         if series:
-            if series.status == "dismissed":
-                continue
             series.merchant_name = latest.merchant_name
             series.account_id = latest.account_id
             series.category_id = latest.category_id or series.category_id
@@ -137,8 +170,7 @@ def detect_recurring_series(db: Session) -> list[RecurringSeries]:
             series.last_seen_date = latest.posted_date
             series.next_expected_date = next_due
             series.confidence = confidence
-            if series.status != "paused":
-                series.status = "price_changed" if price_changed else "active"
+            series.status = desired_status
         else:
             series = RecurringSeries(
                 account_id=latest.account_id,
@@ -151,7 +183,7 @@ def detect_recurring_series(db: Session) -> list[RecurringSeries]:
                 currency=currency,
                 last_seen_date=latest.posted_date,
                 next_expected_date=next_due,
-                status="price_changed" if price_changed else "active",
+                status=desired_status,
                 confidence=confidence,
             )
             db.add(series)
@@ -161,18 +193,13 @@ def detect_recurring_series(db: Session) -> list[RecurringSeries]:
             tx.recurring_series_id = series.id
         updated.append(series)
 
-    # Remove stale non-dismissed recurring series whose underlying transactions no longer qualify
-    for pat, existing_series in existing_by_pattern.items():
-        if pat in seen_patterns or existing_series.status == "dismissed":
+    # Remove any remaining stale recurring series (including dismissed ones with 0 matching txns left)
+    for pat, existing_series in list(existing_by_pattern.items()):
+        if pat in seen_patterns:
             continue
-        linked = list(
-            db.scalars(
-                select(Transaction).where(Transaction.recurring_series_id == existing_series.id)
-            ).all()
-        )
-        for ltx in linked:
-            ltx.recurring_series_id = None
         db.delete(existing_series)
+        if existing_series.status != "dismissed":
+            removed_count += 1
 
     db.commit()
-    return updated
+    return updated, removed_count

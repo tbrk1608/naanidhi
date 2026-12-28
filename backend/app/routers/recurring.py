@@ -63,8 +63,8 @@ def list_recurring(
 
 @router.post("/detect")
 def run_recurring_detection(db: Session = Depends(get_db)) -> dict[str, int]:
-    detected = detect_recurring_series(db)
-    return {"detected_count": len(detected)}
+    detected, removed = detect_recurring_series(db, clear_existing=True)
+    return {"detected_count": len(detected), "removed_count": removed}
 
 
 @router.patch("/{series_id}", response_model=RecurringSeriesOut)
