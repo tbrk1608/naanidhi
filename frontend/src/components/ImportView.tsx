@@ -77,6 +77,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
   const [newAccountName, setNewAccountName] = useState("");
   const [snapshotDate, setSnapshotDate] = useState("");
   const [accountTypeOverrides, setAccountTypeOverrides] = useState<Record<string, string>>({});
+  const [accountIdOverrides, setAccountIdOverrides] = useState<Record<string, string>>({});
   const [forcedPreset, setForcedPreset] = useState("auto");
   const [useCustomCsv, setUseCustomCsv] = useState(false);
   const [customMap, setCustomMap] = useState({
@@ -120,7 +121,8 @@ export function ImportView({ onImported }: { onImported: () => void }) {
     files: File[],
     overridePreset?: string,
     overrideMap?: any,
-    overrideTypes?: Record<string, string>
+    overrideTypes?: Record<string, string>,
+    overrideAccountIds?: Record<string, string>
   ) {
     if (!files.length) return;
     setBusy(true);
@@ -134,6 +136,10 @@ export function ImportView({ onImported }: { onImported: () => void }) {
       const typesToSend = overrideTypes ?? accountTypeOverrides;
       if (Object.keys(typesToSend).length > 0) {
         fd.append("account_types_json", JSON.stringify(typesToSend));
+      }
+      const idsToSend = overrideAccountIds ?? accountIdOverrides;
+      if (Object.keys(idsToSend).length > 0) {
+        fd.append("account_ids_json", JSON.stringify(idsToSend));
       }
       const presetVal = overridePreset ?? forcedPreset;
       if (files.length === 1 && presetVal && presetVal !== "auto") fd.append("forced_preset", presetVal);
@@ -181,6 +187,9 @@ export function ImportView({ onImported }: { onImported: () => void }) {
       if (Object.keys(accountTypeOverrides).length > 0) {
         fd.append("account_types_json", JSON.stringify(accountTypeOverrides));
       }
+      if (Object.keys(accountIdOverrides).length > 0) {
+        fd.append("account_ids_json", JSON.stringify(accountIdOverrides));
+      }
       if (selectedFiles.length === 1 && forcedPreset !== "auto") fd.append("forced_preset", forcedPreset);
       if (selectedFiles.length === 1 && useCustomCsv) {
         fd.append("custom_mapping_json", JSON.stringify(buildCustomMappingPayload()));
@@ -194,6 +203,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
       setNewAccountName("");
       setForcedPreset("auto");
       setAccountTypeOverrides({});
+      setAccountIdOverrides({});
       await loadMeta();
       onImported();
     } catch (err) {
@@ -216,6 +226,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
     setNewAccountName("");
     setSnapshotDate("");
     setAccountTypeOverrides({});
+    setAccountIdOverrides({});
     setForcedPreset("auto");
     setUseCustomCsv(false);
     setLocalCsvHeaders([]);
@@ -223,7 +234,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
       const headers = await extractCsvHeaders(arr[0]);
       setLocalCsvHeaders(headers);
     }
-    await runPreview(arr, "auto", undefined, {});
+    await runPreview(arr, "auto", undefined, {}, {});
   }
 
   const singleHeaders: string[] =
@@ -531,6 +542,8 @@ export function ImportView({ onImported }: { onImported: () => void }) {
                   setSelectedFiles([]);
                   setPreviews([]);
                   setLocalCsvHeaders([]);
+                  setNewAccountName("");
+                  setAccountIdOverrides({});
                   setForcedPreset("auto");
                 }}
                 className="vf-btn-secondary text-xs"
@@ -548,6 +561,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
           {previews.map((p) => {
             const currentType = accountTypeOverrides[p.filename] || p.account_type_hint || "checking";
             const isOverridden = Boolean(accountTypeOverrides[p.filename]);
+            const selectedTargetId = accountIdOverrides[p.filename] || "";
             return (
             <div key={p.filename} className="border rounded-xl p-4 space-y-3" style={{ borderColor: "var(--vf-border)" }}>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -569,6 +583,37 @@ export function ImportView({ onImported }: { onImported: () => void }) {
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                  {previews.length > 1 && (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px]" style={{ color: "var(--vf-ink-muted)" }}>
+                        Account:
+                      </span>
+                      <select
+                        aria-label={`Target account for ${p.filename}`}
+                        className="vf-input text-xs py-1 px-2 max-w-[200px]"
+                        value={selectedTargetId}
+                        onChange={(e) => {
+                          const nextIds = { ...accountIdOverrides };
+                          if (e.target.value) {
+                            nextIds[p.filename] = e.target.value;
+                          } else {
+                            delete nextIds[p.filename];
+                          }
+                          setAccountIdOverrides(nextIds);
+                          runPreview(selectedFiles, undefined, undefined, undefined, nextIds);
+                        }}
+                      >
+                        <option value="">
+                          {p.matched_account_name ? `Auto: ${p.matched_account_name}` : "Auto-create new"}
+                        </option>
+                        {accounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name} ({a.currency}{a.mask_last4 ? ` · ••••${a.mask_last4}` : ""})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   <div className="flex items-center gap-1.5">
                     <span className="text-[11px]" style={{ color: "var(--vf-ink-muted)" }}>
                       {isOverridden ? "Type:" : "Auto:"}

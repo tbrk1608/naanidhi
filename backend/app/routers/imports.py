@@ -40,6 +40,7 @@ def _parse_json_mapping(mapping_json: str | None) -> dict[str, Any] | None:
 async def preview_upload(
     files: list[UploadFile] = File(...),
     account_id: uuid.UUID | None = Form(default=None),
+    account_ids_json: str | None = Form(default=None),
     forced_preset: str | None = Form(default=None),
     custom_mapping_json: str | None = Form(default=None),
     snapshot_date: date | None = Form(default=None),
@@ -49,19 +50,22 @@ async def preview_upload(
 ) -> dict[str, Any]:
     mapping = _parse_json_mapping(custom_mapping_json)
     types_map = _parse_json_mapping(account_types_json) or {}
+    ids_map = _parse_json_mapping(account_ids_json) or {}
     previews = []
     errors = []
     for f in files:
         content = await f.read()
         fname = f.filename or "statement.csv"
         acct_type_override = types_map.get(fname) or (account_type if len(files) == 1 else None)
+        raw_acct_id = ids_map.get(fname)
         try:
+            resolved_acct_id = uuid.UUID(str(raw_acct_id)) if raw_acct_id else (account_id if len(files) == 1 else None)
             previews.append(
                 preview_statement(
                     db=db,
                     filename=fname,
                     content=content,
-                    account_id=account_id if len(files) == 1 else None,
+                    account_id=resolved_acct_id,
                     forced_preset=forced_preset if len(files) == 1 else None,
                     custom_mapping=mapping if len(files) == 1 else None,
                     snapshot_date_override=snapshot_date if len(files) == 1 else None,
@@ -77,6 +81,7 @@ async def preview_upload(
 async def commit_upload(
     files: list[UploadFile] = File(...),
     account_id: uuid.UUID | None = Form(default=None),
+    account_ids_json: str | None = Form(default=None),
     forced_preset: str | None = Form(default=None),
     custom_mapping_json: str | None = Form(default=None),
     create_account_name: str | None = Form(default=None),
@@ -87,19 +92,22 @@ async def commit_upload(
 ) -> dict[str, Any]:
     mapping = _parse_json_mapping(custom_mapping_json)
     types_map = _parse_json_mapping(account_types_json) or {}
+    ids_map = _parse_json_mapping(account_ids_json) or {}
     results = []
     errors = []
     for f in files:
         content = await f.read()
         fname = f.filename or "statement.csv"
         acct_type_override = types_map.get(fname) or (account_type if len(files) == 1 else None)
+        raw_acct_id = ids_map.get(fname)
         try:
+            resolved_acct_id = uuid.UUID(str(raw_acct_id)) if raw_acct_id else (account_id if len(files) == 1 else None)
             results.append(
                 commit_statement(
                     db=db,
                     filename=fname,
                     content=content,
-                    account_id=account_id if len(files) == 1 else None,
+                    account_id=resolved_acct_id,
                     forced_preset=forced_preset if len(files) == 1 else None,
                     custom_mapping=mapping if len(files) == 1 else None,
                     create_account_name=create_account_name if len(files) == 1 else None,
