@@ -241,17 +241,28 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
               </tr>
             </thead>
             <tbody>
-              {data.top_merchants.map((m: any) => (
-                <tr key={m.merchant_name}>
-                  <td className="font-medium">{m.merchant_name}</td>
-                  <td className="text-right tabular-nums text-xs" style={{ color: "var(--vf-ink-muted)" }}>
-                    {m.count}
-                  </td>
-                  <td className="text-right tabular-nums font-semibold">
-                    {formatMoney(m.amount, displayCurrency)}
-                  </td>
-                </tr>
-              ))}
+              {data.top_merchants.map((m: any) => {
+                const nativeCurr = m.currency || displayCurrency;
+                const nativeAmt = m.native_amount ?? m.amount;
+                return (
+                  <tr key={`${m.merchant_name}-${nativeCurr}`}>
+                    <td className="font-medium">{m.merchant_name}</td>
+                    <td className="text-right tabular-nums text-xs" style={{ color: "var(--vf-ink-muted)" }}>
+                      {m.count}
+                    </td>
+                    <td className="text-right tabular-nums whitespace-nowrap">
+                      <div className="font-semibold">
+                        {formatMoney(nativeAmt, nativeCurr)}
+                      </div>
+                      {nativeCurr !== displayCurrency && (
+                        <div className="text-[11px]" style={{ color: "var(--vf-ink-muted)" }}>
+                          ≈ {formatMoney(m.amount, displayCurrency)}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
               {data.top_merchants.length === 0 && (
                 <tr>
                   <td colSpan={3} className="text-center py-6 text-xs" style={{ color: "var(--vf-ink-muted)" }}>

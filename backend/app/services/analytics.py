@@ -219,8 +219,8 @@ def compute_cash_flow(
 
     active_month = target_month or month_keys[-1]
     cat_spending: dict[Any, Decimal] = defaultdict(lambda: Decimal("0.00"))
-    merchant_spending: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"amount": Decimal("0.00"), "count": 0}
+    merchant_spending: dict[tuple[str, str], dict[str, Any]] = defaultdict(
+        lambda: {"amount": Decimal("0.00"), "native_amount": Decimal("0.00"), "count": 0}
     )
 
     for tx in txs:
@@ -249,7 +249,14 @@ def compute_cash_flow(
                     monthly_totals[mk]["invested"] -= disp_amt
             continue
 
-        for cat_id, amt in _effective_tx_parts(tx, fx, display_currency):
+        tx_curr = (tx.currency or "USD").upper()
+        raw_parts = (
+            [(sp.category_id or tx.category_id, sp.amount) for sp in tx.splits]
+            if tx.splits
+            else [(tx.category_id, tx.amount)]
+        )
+        for cat_id, raw_amt in raw_parts:
+            amt = fx.convert(raw_amt, tx_curr, display_currency, tx.posted_date)
             cat = categories.get(cat_id)
             if cat and cat.group_name == "Transfer":
                 continue
@@ -265,8 +272,10 @@ def compute_cash_flow(
                 monthly_totals[mk]["expenses"] += abs(amt)
                 if mk == active_month:
                     cat_spending[cat_id] += abs(amt)
-                    merchant_spending[tx.merchant_name]["amount"] += abs(amt)
-                    merchant_spending[tx.merchant_name]["count"] += 1
+                    m_key = (tx.merchant_name, tx_curr)
+                    merchant_spending[m_key]["amount"] += abs(amt)
+                    merchant_spending[m_key]["native_amount"] += abs(raw_amt)
+                    merchant_spending[m_key]["count"] += 1
 
     series = []
     for mk in month_keys:
@@ -312,10 +321,12 @@ def compute_cash_flow(
     top_merchants = [
         {
             "merchant_name": m_name,
+            "currency": m_curr,
+            "native_amount": float(data["native_amount"].quantize(Decimal("0.01"))),
             "amount": float(data["amount"].quantize(Decimal("0.01"))),
             "count": data["count"],
         }
-        for m_name, data in sorted(
+        for (m_name, m_curr), data in sorted(
             merchant_spending.items(), key=lambda x: x[1]["amount"], reverse=True
         )[:12]
     ]
