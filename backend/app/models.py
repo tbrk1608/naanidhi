@@ -98,6 +98,9 @@ class Account(Base):
     balance_snapshots: Mapped[list[BalanceSnapshot]] = relationship(
         "BalanceSnapshot", back_populates="account", cascade="all, delete-orphan"
     )
+    investment_holdings: Mapped[list[InvestmentHolding]] = relationship(
+        "InvestmentHolding", back_populates="account", cascade="all, delete-orphan"
+    )
 
     @property
     def is_liability(self) -> bool:
@@ -144,6 +147,40 @@ class BalanceSnapshot(Base):
     source: Mapped[str] = mapped_column(String(24), nullable=False, default="statement")
 
     account: Mapped[Account] = relationship("Account", back_populates="balance_snapshots")
+
+
+class InvestmentHolding(Base):
+    __tablename__ = "investment_holdings"
+    __table_args__ = (
+        UniqueConstraint(
+            "account_id", "snapshot_date", "symbol", name="uq_holding_account_date_symbol"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    import_batch_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("import_batches.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    snapshot_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    description: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    quantity: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    last_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    current_value: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    cost_basis: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    total_gain_loss: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    total_gain_loss_pct: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    asset_class: Mapped[str] = mapped_column(String(40), nullable=False, default="Equity / ETF")
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="USD")
+    source: Mapped[str] = mapped_column(String(24), nullable=False, default="statement")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    account: Mapped[Account] = relationship("Account", back_populates="investment_holdings")
 
 
 class FxRate(Base):

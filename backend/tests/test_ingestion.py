@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Account, Institution, Transaction
+from app.services.analytics import compute_net_worth
 from app.services.ingestion import commit_statement, preview_statement, rollback_import_batch
 
 
@@ -64,3 +65,47 @@ def test_deduplication_transfer_pairing_remittance_and_rollback(db_session: Sess
     assert rb["deleted_transactions"] == 1
     remaining_amex = list(db_session.scalars(select(Transaction).where(Transaction.account_id == amex_acc.id)).all())
     assert len(remaining_amex) == 0
+
+
+def test_chase_multi_account_separation_and_account_type_override(db_session: Session):
+    credit_0265 = (
+        "Transaction Date,Post Date,Description,Category,Type,Amount,Memo\n"
+        "12/10/2026,12/11/2026,WHOLE FOODS,Groceries,Sale,-120.00,\n"
+        "12/15/2026,12/15/2026,Payment Thank You-Mobile,Payment,Payment,500.00,\n"
+    ).encode()
+    checking_1058 = (
+        "Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #\n"
+        "DEBIT,12/15/2026,CHASE CREDIT CRD AUTOPAY,-500.00,ACH_DEBIT,9369.71,\n"
+    ).encode()
+    credit_6753 = (
+        "Transaction Date,Post Date,Description,Category,Type,Amount,Memo\n"
+        "12/12/2026,12/13/2026,TARGET,Shopping,Sale,-45.00,\n"
+    ).encode()
+
+    r1 = commit_statement(db_session, "Chase0265_Activity_20261228.csv", credit_0265)
+    r2 = commit_statement(db_session, "Chase1058_Activity_20261228.csv", checking_1058)
+    r3 = commit_statement(db_session, "Chase6753_Activity_20261228.csv", credit_6753)
+
+    assert r1["account_id"] != r2["account_id"]
+    assert r1["account_id"] != r3["account_id"]
+    assert r2["account_id"] != r3["account_id"]
+    assert r1["account_type"] == "credit"
+    assert r2["account_type"] == "checking"
+    assert r3["account_type"] == "credit"
+    # Checking -> Credit card payment should pair automatically now that they are separate accounts!
+    assert r2["transfers_paired"] == 1
+
+    # Net worth must be +9369.71 (checking asset), NOT -9369.71!
+    nw = compute_net_worth(db_session, display_currency="USD")
+    assert nw["total_assets"] == 9369.71
+    assert nw["total_liabilities"] == 0.0
+    assert nw["net_worth"] == 9369.71
+
+    # Explicit account_type_override tags an imported account as loan / savings
+    r_loan = commit_statement(
+        db_session,
+        "Chase9999_Activity_20261228.csv",
+        credit_6753,
+        account_type_override="loan",
+    )
+    assert r_loan["account_type"] == "loan"

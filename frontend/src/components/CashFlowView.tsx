@@ -60,31 +60,77 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
           </div>
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
           <div className="vf-card-subtle p-4">
-            <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>Income</div>
+            <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>Total Income</div>
             <div className="text-xl font-semibold tabular-nums mt-1" style={{ color: "var(--vf-positive)" }}>
               {formatMoney(s.income, displayCurrency)}
             </div>
+            <div className="text-[11px] mt-1 tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>100% of inflow</div>
           </div>
           <div className="vf-card-subtle p-4">
-            <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>Expenses</div>
-            <div className="text-xl font-semibold tabular-nums mt-1">
+            <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>Spent</div>
+            <div className="text-xl font-semibold tabular-nums mt-1" style={{ color: "#c2410c" }}>
               {formatMoney(s.expenses, displayCurrency)}
             </div>
+            <div className="text-[11px] mt-1 tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>{s.spent_pct ?? 0}% of income</div>
           </div>
           <div className="vf-card-subtle p-4">
-            <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>Net Savings</div>
+            <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>Invested</div>
+            <div className="text-xl font-semibold tabular-nums mt-1" style={{ color: "var(--vf-brand)" }}>
+              {formatMoney(s.invested ?? 0, displayCurrency)}
+            </div>
+            <div className="text-[11px] mt-1 tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>{s.invested_pct ?? 0}% of income</div>
+          </div>
+          <div className="vf-card-subtle p-4">
+            <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>Cash Left</div>
             <div
               className="text-xl font-semibold tabular-nums mt-1"
-              style={{ color: s.net_savings >= 0 ? "var(--vf-positive)" : "var(--vf-negative)" }}
+              style={{ color: (s.cash_left ?? s.net_savings) >= 0 ? "var(--vf-positive)" : "var(--vf-negative)" }}
             >
-              {formatMoney(s.net_savings, displayCurrency, { signed: true })}
+              {formatMoney(s.cash_left ?? s.net_savings, displayCurrency, { signed: true })}
+            </div>
+            <div className="text-[11px] mt-1 tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>
+              {s.cash_left_pct ?? 0}% left uninvested
             </div>
           </div>
-          <div className="vf-card-subtle p-4">
-            <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>Savings Rate</div>
-            <div className="text-xl font-semibold tabular-nums mt-1">{s.savings_rate}%</div>
+        </div>
+
+        {/* Stacked Allocation Bar for Selected Month */}
+        <div className="mb-6">
+          <div className="h-3 w-full rounded-full overflow-hidden flex" style={{ backgroundColor: "var(--vf-surface-subtle)" }}>
+            {s.income > 0 && (
+              <>
+                <div
+                  title={`Spent: ${formatMoney(s.expenses, displayCurrency)} (${s.spent_pct ?? 0}%)`}
+                  style={{ width: `${Math.max(0, Math.min(100, s.spent_pct ?? 0))}%`, backgroundColor: "#c2410c" }}
+                />
+                <div
+                  title={`Invested: ${formatMoney(s.invested ?? 0, displayCurrency)} (${s.invested_pct ?? 0}%)`}
+                  style={{ width: `${Math.max(0, Math.min(100, s.invested_pct ?? 0))}%`, backgroundColor: "#0f766e" }}
+                />
+                {(s.cash_left ?? s.net_savings) > 0 && (
+                  <div
+                    title={`Cash Left: ${formatMoney(s.cash_left ?? s.net_savings, displayCurrency)} (${s.cash_left_pct ?? 0}%)`}
+                    style={{ width: `${Math.max(0, Math.min(100, s.cash_left_pct ?? 0))}%`, backgroundColor: "#059669" }}
+                  />
+                )}
+              </>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-4 mt-2 text-[11px]" style={{ color: "var(--vf-ink-muted)" }}>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: "#c2410c" }} /> Spent ({s.spent_pct ?? 0}%)
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: "#0f766e" }} /> Invested ({s.invested_pct ?? 0}%)
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: "#059669" }} /> Cash Left ({s.cash_left_pct ?? 0}%)
+            </span>
+            <span className="ml-auto tabular-nums">
+              Total savings rate (Invested + Cash Left): <strong>{s.savings_rate}%</strong>
+            </span>
           </div>
         </div>
 
@@ -123,7 +169,9 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
               />
               <Legend wrapperStyle={{ fontSize: 12 }} />
               <Bar dataKey="income" name="Income" fill="#059669" radius={[5, 5, 0, 0]} />
-              <Bar dataKey="expenses" name="Expenses" fill="#c2410c" radius={[5, 5, 0, 0]} />
+              <Bar dataKey="expenses" name="Spent" fill="#c2410c" radius={[5, 5, 0, 0]} />
+              <Bar dataKey="invested" name="Invested" fill="#0f766e" radius={[5, 5, 0, 0]} />
+              <Bar dataKey="cash_left" name="Cash Left" fill="#0284c7" radius={[5, 5, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>

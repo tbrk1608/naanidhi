@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -40,14 +41,19 @@ async def preview_upload(
     account_id: uuid.UUID | None = Form(default=None),
     forced_preset: str | None = Form(default=None),
     custom_mapping_json: str | None = Form(default=None),
+    snapshot_date: date | None = Form(default=None),
+    account_type: str | None = Form(default=None),
+    account_types_json: str | None = Form(default=None),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     mapping = _parse_json_mapping(custom_mapping_json)
+    types_map = _parse_json_mapping(account_types_json) or {}
     previews = []
     errors = []
     for f in files:
         content = await f.read()
         fname = f.filename or "statement.csv"
+        acct_type_override = types_map.get(fname) or (account_type if len(files) == 1 else None)
         try:
             previews.append(
                 preview_statement(
@@ -57,6 +63,8 @@ async def preview_upload(
                     account_id=account_id if len(files) == 1 else None,
                     forced_preset=forced_preset if len(files) == 1 else None,
                     custom_mapping=mapping if len(files) == 1 else None,
+                    snapshot_date_override=snapshot_date if len(files) == 1 else None,
+                    account_type_override=str(acct_type_override) if acct_type_override else None,
                 )
             )
         except Exception as exc:
@@ -71,14 +79,19 @@ async def commit_upload(
     forced_preset: str | None = Form(default=None),
     custom_mapping_json: str | None = Form(default=None),
     create_account_name: str | None = Form(default=None),
+    snapshot_date: date | None = Form(default=None),
+    account_type: str | None = Form(default=None),
+    account_types_json: str | None = Form(default=None),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     mapping = _parse_json_mapping(custom_mapping_json)
+    types_map = _parse_json_mapping(account_types_json) or {}
     results = []
     errors = []
     for f in files:
         content = await f.read()
         fname = f.filename or "statement.csv"
+        acct_type_override = types_map.get(fname) or (account_type if len(files) == 1 else None)
         try:
             results.append(
                 commit_statement(
@@ -89,6 +102,8 @@ async def commit_upload(
                     forced_preset=forced_preset if len(files) == 1 else None,
                     custom_mapping=mapping if len(files) == 1 else None,
                     create_account_name=create_account_name if len(files) == 1 else None,
+                    snapshot_date_override=snapshot_date if len(files) == 1 else None,
+                    account_type_override=str(acct_type_override) if acct_type_override else None,
                 )
             )
         except Exception as exc:
@@ -125,6 +140,30 @@ def ingest_watched_folder_file(
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/watched-folder/ingest-all")
+def ingest_all_watched_folder_files(db: Session = Depends(get_db)) -> dict[str, Any]:
+    files = list_watched_folder_files(db)
+    imported: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    skipped = 0
+    for f in files:
+        if f["already_imported"]:
+            skipped += 1
+            continue
+        target = Path(settings.imports_dir) / Path(f["filename"]).name
+        try:
+            imported.append(
+                commit_statement(
+                    db=db,
+                    filename=target.name,
+                    content=target.read_bytes(),
+                )
+            )
+        except Exception as exc:
+            errors.append({"filename": target.name, "error": str(exc)})
+    return {"imported": imported, "skipped": skipped, "errors": errors}
 
 
 @router.get("/batches", response_model=list[ImportBatchOut])

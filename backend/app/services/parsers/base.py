@@ -29,6 +29,22 @@ class ParsedTransaction:
 
 
 @dataclass
+class ParsedHolding:
+    symbol: str
+    description: str
+    current_value: Decimal
+    quantity: Decimal | None = None
+    last_price: Decimal | None = None
+    cost_basis: Decimal | None = None
+    total_gain_loss: Decimal | None = None
+    total_gain_loss_pct: Decimal | None = None
+    asset_class: str = "Equity / ETF"
+    currency: str = "USD"
+    account_mask: str | None = None
+    account_name: str | None = None
+
+
+@dataclass
 class ParsedStatement:
     parser_name: str
     institution_preset: str
@@ -37,6 +53,7 @@ class ParsedStatement:
     account_type_hint: str = "checking"
     account_mask: str | None = None
     transactions: list[ParsedTransaction] = field(default_factory=list)
+    holdings: list[ParsedHolding] = field(default_factory=list)
     ending_balance: Decimal | None = None
     balance_date: date | None = None
     warnings: list[str] = field(default_factory=list)

@@ -57,7 +57,12 @@ def detect_recurring_series(db: Session) -> list[RecurringSeries]:
         r.merchant_pattern: r for r in db.scalars(select(RecurringSeries)).all()
     }
 
+    # Clear previous links so stale transactions don't stay attached after deletions/rescan
+    for tx in txs:
+        tx.recurring_series_id = None
+
     updated: list[RecurringSeries] = []
+    seen_patterns: set[str] = set()
     for (pattern, currency), items in groups.items():
         if len(items) < 2:
             continue
@@ -117,6 +122,7 @@ def detect_recurring_series(db: Session) -> list[RecurringSeries]:
 
         confidence = round(min(0.99, 0.55 + 0.25 * consistent_ratio + 0.20 * regular_gaps), 2)
         unique_pattern = f"{pattern}:{currency}"
+        seen_patterns.add(unique_pattern)
         series = existing_by_pattern.get(unique_pattern)
 
         if series:
@@ -154,6 +160,19 @@ def detect_recurring_series(db: Session) -> list[RecurringSeries]:
         for tx in items:
             tx.recurring_series_id = series.id
         updated.append(series)
+
+    # Remove stale non-dismissed recurring series whose underlying transactions no longer qualify
+    for pat, existing_series in existing_by_pattern.items():
+        if pat in seen_patterns or existing_series.status == "dismissed":
+            continue
+        linked = list(
+            db.scalars(
+                select(Transaction).where(Transaction.recurring_series_id == existing_series.id)
+            ).all()
+        )
+        for ltx in linked:
+            ltx.recurring_series_id = None
+        db.delete(existing_series)
 
     db.commit()
     return updated

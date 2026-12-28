@@ -11,9 +11,11 @@ import {
   Lock,
   Moon,
   PieChart,
+  RefreshCw,
   Settings,
   Sliders,
   Sun,
+  TrendingUp,
   Upload,
 } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
@@ -23,6 +25,7 @@ import { AuthGate } from "@/components/AuthGate";
 import { BudgetsView } from "@/components/BudgetsView";
 import { CashFlowView } from "@/components/CashFlowView";
 import { ImportView } from "@/components/ImportView";
+import { InvestmentsView } from "@/components/InvestmentsView";
 import { OverviewView } from "@/components/OverviewView";
 import { RecurringView } from "@/components/RecurringView";
 import { RulesView } from "@/components/RulesView";
@@ -31,6 +34,7 @@ import { TransactionsView } from "@/components/TransactionsView";
 
 const NAV_ITEMS = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "investments", label: "Investments", icon: TrendingUp },
   { id: "accounts", label: "Accounts", icon: Landmark },
   { id: "transactions", label: "Transactions", icon: ArrowLeftRight },
   { id: "budgets", label: "Budgets", icon: PieChart },
@@ -51,6 +55,31 @@ export default function VaultFlowApp() {
   const [regionFilter, setRegionFilter] = useState<RegionFilter>("ALL");
   const [darkMode, setDarkMode] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshNote, setRefreshNote] = useState<string | null>(null);
+
+  async function handleRefreshFromFolder() {
+    setRefreshing(true);
+    setRefreshNote(null);
+    try {
+      const res = await api.ingestAllWatchedFiles();
+      const count = res.imported?.length || 0;
+      const errCount = res.errors?.length || 0;
+      if (count > 0) {
+        setRefreshNote(`Imported ${count} new file(s) from ./imports`);
+      } else if (errCount > 0) {
+        setRefreshNote(`${errCount} file error(s) in ./imports`);
+      } else {
+        setRefreshNote("Up to date");
+      }
+      setRefreshTick((t) => t + 1);
+      setTimeout(() => setRefreshNote(null), 4000);
+    } catch {
+      setRefreshTick((t) => t + 1);
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   async function loadAuth() {
     try {
@@ -206,8 +235,23 @@ export default function VaultFlowApp() {
               ))}
             </div>
 
-            <button onClick={() => setActiveTab("import")} className="vf-btn-primary text-xs py-1.5 px-3">
-              <Upload className="w-3.5 h-3.5" /> Import
+            {refreshNote && (
+              <span
+                className="vf-badge text-[11px]"
+                style={{ backgroundColor: "var(--vf-brand-soft)", color: "var(--vf-brand)" }}
+              >
+                {refreshNote}
+              </span>
+            )}
+
+            <button
+              onClick={handleRefreshFromFolder}
+              disabled={refreshing}
+              className="vf-btn-primary text-xs py-1.5 px-3"
+              title="Import new statements from local ./imports folder and refresh data"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              {refreshing ? "Refreshing..." : "Refresh"}
             </button>
 
             <button onClick={toggleTheme} className="vf-btn-secondary p-2" title="Toggle dark/light theme">
@@ -232,6 +276,13 @@ export default function VaultFlowApp() {
         <main className="p-6 max-w-7xl w-full mx-auto flex-1" key={refreshTick}>
           {activeTab === "overview" && (
             <OverviewView
+              displayCurrency={displayCurrency}
+              regionFilter={regionFilter}
+              onNavigate={setActiveTab}
+            />
+          )}
+          {activeTab === "investments" && (
+            <InvestmentsView
               displayCurrency={displayCurrency}
               regionFilter={regionFilter}
               onNavigate={setActiveTab}

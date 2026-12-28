@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from app.services.parsers.base import (
     BaseStatementParser,
     ParsedStatement,
@@ -37,6 +39,8 @@ class ChaseParser(BaseStatementParser):
         headers, rows = read_csv_rows(content)
         hdr_lower = {h.lower(): h for h in headers}
         is_checking = "posting date" in hdr_lower or "balance" in hdr_lower
+        mask_match = re.search(r"chase[_\-\s]*(\d{4})(?!\d)", filename, re.IGNORECASE)
+        account_mask = mask_match.group(1) if mask_match else None
 
         stmt = ParsedStatement(
             parser_name="chase_checking_csv" if is_checking else "chase_credit_csv",
@@ -44,6 +48,7 @@ class ChaseParser(BaseStatementParser):
             institution_name=self.institution_name,
             currency="USD",
             account_type_hint="checking" if is_checking else "credit",
+            account_mask=account_mask,
         )
 
         date_col = hdr_lower.get("posting date") or hdr_lower.get("post date") or hdr_lower.get("transaction date")

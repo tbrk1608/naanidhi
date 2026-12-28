@@ -69,6 +69,20 @@ export const api = {
     if (targetMonth) params.set("target_month", targetMonth);
     return request<any>(`/api/analytics/cash-flow?${params.toString()}`);
   },
+  getInvestments: (
+    displayCurrency: DisplayCurrency,
+    currencyFilter: RegionFilter,
+    months = 6,
+    accountId?: string
+  ) => {
+    const params = new URLSearchParams({
+      display_currency: displayCurrency,
+      currency_filter: currencyFilter,
+      months: String(months),
+    });
+    if (accountId) params.set("account_id", accountId);
+    return request<any>(`/api/investments/overview?${params.toString()}`);
+  },
 
   // Institutions & Accounts
   listInstitutions: () => request<any[]>("/api/institutions"),
@@ -181,6 +195,11 @@ export const api = {
     if (accountId) fd.append("account_id", accountId);
     return request<any>("/api/imports/watched-folder/ingest", { method: "POST", body: fd });
   },
+  ingestAllWatchedFiles: () =>
+    request<{ imported: any[]; skipped: number; errors: any[] }>(
+      "/api/imports/watched-folder/ingest-all",
+      { method: "POST" }
+    ),
   listBatches: () => request<any[]>("/api/imports/batches"),
   rollbackBatch: (id: string) => request<any>(`/api/imports/batches/${id}/rollback`, { method: "POST" }),
 

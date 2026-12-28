@@ -6,8 +6,8 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Budget, Category, RecurringSeries, Rule
-from app.seed import seed_demo_data
+from app.models import Account, Budget, Category, Institution, RecurringSeries, Rule, Transaction
+from app.seed import clear_all_user_data, seed_demo_data
 from app.services.ai_ollama import (
     detect_spending_anomalies,
     tool_get_budget_status,
@@ -15,8 +15,9 @@ from app.services.ai_ollama import (
     tool_get_net_worth,
     tool_get_recurring_bills,
 )
-from app.services.analytics import compute_budgets_for_month
+from app.services.analytics import compute_budgets_for_month, compute_investments_overview
 from app.services.fx import FxConverter
+from app.services.recurring import detect_recurring_series
 from app.services.rules_engine import preview_rule_matches
 
 
@@ -58,3 +59,61 @@ def test_demo_seed_analytics_recurring_and_fx(db_session: Session):
     assert "anomalies" in anomalies
     assert "price_hikes" in anomalies
     assert len(anomalies["price_hikes"]) >= 1
+
+
+def test_clear_preserves_rules_and_rescan_prunes_stale_recurring(db_session: Session):
+    seed_demo_data(db_session, force=True)
+
+    # Confirm rules and recurring series exist
+    custom_rule = Rule(
+        name="Keep My Custom Rule",
+        priority=5,
+        conditions={"merchant_contains": "KEEPME"},
+        actions={"rename_merchant": "Kept Merchant"},
+        enabled=True,
+    )
+    db_session.add(custom_rule)
+    db_session.commit()
+    rules_before = len(list(db_session.scalars(select(Rule)).all()))
+    assert rules_before >= 1
+
+    # Remove all Netflix transactions and re-scan -> Netflix recurring series must be pruned
+    netflix_txs = list(
+        db_session.scalars(select(Transaction).where(Transaction.merchant_name.ilike("%netflix%"))).all()
+    )
+    assert len(netflix_txs) >= 2
+    for tx in netflix_txs:
+        db_session.delete(tx)
+    db_session.commit()
+
+    detect_recurring_series(db_session)
+    remaining_names = [r.merchant_name.lower() for r in db_session.scalars(select(RecurringSeries)).all()]
+    assert all("netflix" not in n for n in remaining_names)
+
+    # Clear user data -> transactions/accounts cleared, rules PRESERVED
+    clear_all_user_data(db_session)
+    assert len(list(db_session.scalars(select(Account)).all())) == 0
+    assert len(list(db_session.scalars(select(Transaction)).all())) == 0
+    remaining_rules = list(db_session.scalars(select(Rule)).all())
+    assert len(remaining_rules) == rules_before
+    assert any(r.name == "Keep My Custom Rule" for r in remaining_rules)
+
+
+def test_manual_assets_in_investments_overview(db_session: Session):
+    seed_demo_data(db_session, force=True)
+    inst = db_session.scalar(select(Institution).limit(1))
+    gold = Account(
+        institution_id=inst.id,
+        name="Gold (24K Coins)",
+        type="asset",
+        current_balance=Decimal("12500.00"),
+        currency="USD",
+        include_in_net_worth=True,
+    )
+    db_session.add(gold)
+    db_session.commit()
+
+    inv = compute_investments_overview(db_session, display_currency="USD", months=6)
+    assert inv["manual_assets_total"] == 12500.0
+    assert inv["combined_total"] == round(inv["total_value"] + 12500.0, 2)
+    assert any(a["name"] == "Gold (24K Coins)" for a in inv["manual_assets"])

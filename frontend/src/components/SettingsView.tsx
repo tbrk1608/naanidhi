@@ -201,7 +201,7 @@ export function SettingsView({ onConfigChanged }: SettingsViewProps) {
           <h2 className="text-base font-semibold">Data Management &amp; Encrypted Local Backups</h2>
         </div>
         <p className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
-          Ready to switch from the 8-bank demo dataset to your real statements? Clear demo data below (your 8 institutions, categories, and FX rates stay ready), or run <code>./scripts/backup.sh</code> for an AES-256 encrypted local backup.
+          Ready to switch from the 8-bank demo dataset to your real statements? Clear demo data below (your 8 institutions, categories, rules, and FX rates stay saved), or run <code>./scripts/backup.sh</code> for an AES-256 encrypted local backup.
         </p>
         <div className="flex flex-wrap gap-3">
           <button

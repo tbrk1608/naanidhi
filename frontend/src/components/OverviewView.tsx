@@ -14,9 +14,6 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   CalendarClock,
-  CheckCircle2,
-  Clock,
-  Upload,
 } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
@@ -78,6 +75,17 @@ export function OverviewView({ displayCurrency, regionFilter, onNavigate }: Over
 
   return (
     <div className="space-y-6">
+      {/* As-Of Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: "var(--vf-ink-muted)" }}>
+        <span>
+          Overview as of{" "}
+          <strong style={{ color: "var(--vf-ink-secondary)" }}>
+            {formatShortDate(data.as_of_date || new Date().toISOString().slice(0, 10))}
+          </strong>
+        </span>
+        <span className="tabular-nums">1 USD = ₹{Number(data.usd_to_inr_rate).toFixed(2)}</span>
+      </div>
+
       {/* Top KPI Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="vf-card p-5">
@@ -129,17 +137,106 @@ export function OverviewView({ displayCurrency, regionFilter, onNavigate }: Over
 
         <div className="vf-card p-5">
           <div className="text-xs font-medium uppercase tracking-wider mb-2" style={{ color: "var(--vf-ink-muted)" }}>
-            Net Savings &amp; Rate
+            Invested ({cf.month})
           </div>
-          <div
-            className="text-2xl font-semibold tracking-tight tabular-nums"
-            style={{ color: cf.net_savings >= 0 ? "var(--vf-positive)" : "var(--vf-negative)" }}
-          >
-            {formatMoney(cf.net_savings, displayCurrency, { signed: true })}
+          <div className="text-2xl font-semibold tracking-tight tabular-nums" style={{ color: "var(--vf-brand)" }}>
+            {formatMoney(cf.invested ?? 0, displayCurrency)}
           </div>
           <div className="mt-2 flex items-center justify-between text-xs tabular-nums">
-            <span style={{ color: "var(--vf-ink-secondary)" }}>Savings rate: {cf.savings_rate}%</span>
-            <span style={{ color: "var(--vf-ink-muted)" }}>1 USD = ₹{Number(data.usd_to_inr_rate).toFixed(2)}</span>
+            <span style={{ color: "var(--vf-ink-secondary)" }}>{cf.invested_pct ?? 0}% of income</span>
+            <button onClick={() => onNavigate("investments")} className="font-medium cursor-pointer" style={{ color: "var(--vf-brand)" }}>
+              Portfolio →
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Income Allocation Breakdown (Spent vs Invested vs Cash Left) */}
+      <div className="vf-card p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div>
+            <h2 className="text-sm font-semibold tracking-tight">
+              Where Your Income Went ({cf.month})
+            </h2>
+            <p className="text-xs tabular-nums mt-0.5" style={{ color: "var(--vf-ink-muted)" }}>
+              Out of {formatMoney(cf.income, displayCurrency)} total income · 1 USD = ₹{Number(data.usd_to_inr_rate).toFixed(2)}
+            </p>
+          </div>
+          <button onClick={() => onNavigate("cashflow")} className="text-xs font-medium cursor-pointer" style={{ color: "var(--vf-brand)" }}>
+            Full breakdown
+          </button>
+        </div>
+
+        <div
+          className="h-3.5 w-full rounded-full overflow-hidden flex"
+          style={{ backgroundColor: "var(--vf-surface-subtle)" }}
+        >
+          {cf.income > 0 && (
+            <>
+              <div
+                title={`Spent: ${formatMoney(cf.expenses, displayCurrency)} (${cf.spent_pct ?? 0}%)`}
+                style={{
+                  width: `${Math.max(0, Math.min(100, cf.spent_pct ?? 0))}%`,
+                  backgroundColor: "#c2410c",
+                }}
+              />
+              <div
+                title={`Invested: ${formatMoney(cf.invested ?? 0, displayCurrency)} (${cf.invested_pct ?? 0}%)`}
+                style={{
+                  width: `${Math.max(0, Math.min(100, cf.invested_pct ?? 0))}%`,
+                  backgroundColor: "#0f766e",
+                }}
+              />
+              {(cf.cash_left ?? cf.net_savings) > 0 && (
+                <div
+                  title={`Cash Left: ${formatMoney(cf.cash_left ?? cf.net_savings, displayCurrency)} (${cf.cash_left_pct ?? 0}%)`}
+                  style={{
+                    width: `${Math.max(0, Math.min(100, cf.cash_left_pct ?? 0))}%`,
+                    backgroundColor: "#059669",
+                  }}
+                />
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4">
+          <div className="vf-card-subtle px-3.5 py-2.5 flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: "#c2410c" }} />
+              <span className="font-medium">Spent</span>
+            </div>
+            <div className="text-right tabular-nums">
+              <div className="text-sm font-semibold">{formatMoney(cf.expenses, displayCurrency)}</div>
+              <div className="text-[11px]" style={{ color: "var(--vf-ink-muted)" }}>{cf.spent_pct ?? 0}%</div>
+            </div>
+          </div>
+          <div className="vf-card-subtle px-3.5 py-2.5 flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: "#0f766e" }} />
+              <span className="font-medium">Invested</span>
+            </div>
+            <div className="text-right tabular-nums">
+              <div className="text-sm font-semibold" style={{ color: "var(--vf-brand)" }}>
+                {formatMoney(cf.invested ?? 0, displayCurrency)}
+              </div>
+              <div className="text-[11px]" style={{ color: "var(--vf-ink-muted)" }}>{cf.invested_pct ?? 0}%</div>
+            </div>
+          </div>
+          <div className="vf-card-subtle px-3.5 py-2.5 flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: "#059669" }} />
+              <span className="font-medium">Cash Left</span>
+            </div>
+            <div className="text-right tabular-nums">
+              <div
+                className="text-sm font-semibold"
+                style={{ color: (cf.cash_left ?? cf.net_savings) >= 0 ? "var(--vf-positive)" : "var(--vf-negative)" }}
+              >
+                {formatMoney(cf.cash_left ?? cf.net_savings, displayCurrency, { signed: true })}
+              </div>
+              <div className="text-[11px]" style={{ color: "var(--vf-ink-muted)" }}>{cf.cash_left_pct ?? 0}%</div>
+            </div>
           </div>
         </div>
       </div>
@@ -265,50 +362,8 @@ export function OverviewView({ displayCurrency, regionFilter, onNavigate }: Over
         </div>
       </div>
 
-      {/* Bottom Row: Statement Freshness + Upcoming Bills + Recent Transactions */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* 8-Institution Statement Freshness */}
-        <div className="vf-card p-6">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h2 className="text-base font-semibold tracking-tight">Statement Freshness</h2>
-              <p className="text-xs mt-0.5" style={{ color: "var(--vf-ink-muted)" }}>
-                100% offline local imports
-              </p>
-            </div>
-            <button onClick={() => onNavigate("import")} className="vf-btn-secondary text-xs py-1.5 px-2.5">
-              <Upload className="w-3.5 h-3.5" /> Import
-            </button>
-          </div>
-          <div className="space-y-2.5">
-            {data.institution_freshness.map((inst: any) => {
-              const badgeStyle =
-                inst.status === "fresh"
-                  ? { bg: "var(--vf-positive-soft)", fg: "var(--vf-positive)", label: `${inst.days_since_import}d ago` }
-                  : inst.status === "aging"
-                  ? { bg: "var(--vf-warning-soft)", fg: "var(--vf-warning)", label: `${inst.days_since_import}d ago` }
-                  : inst.status === "due"
-                  ? { bg: "var(--vf-negative-soft)", fg: "var(--vf-negative)", label: `${inst.days_since_import}d · due` }
-                  : { bg: "var(--vf-surface-subtle)", fg: "var(--vf-ink-muted)", label: "Not imported" };
-              return (
-                <div key={inst.id} className="flex items-center justify-between text-sm py-1">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: inst.logo_color }} />
-                    <span className="truncate font-medium text-xs sm:text-sm">{inst.name}</span>
-                    <span className="text-[11px] uppercase" style={{ color: "var(--vf-ink-muted)" }}>
-                      {inst.currency}
-                    </span>
-                  </div>
-                  <span className="vf-badge tabular-nums" style={{ backgroundColor: badgeStyle.bg, color: badgeStyle.fg }}>
-                    {inst.status === "fresh" ? <CheckCircle2 className="w-3 h-3" /> : <Clock className="w-3 h-3" />}
-                    {badgeStyle.label}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
+      {/* Bottom Row: Upcoming Bills + Recent Transactions */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Upcoming Recurring Bills */}
         <div className="vf-card p-6">
           <div className="flex items-center justify-between mb-4">

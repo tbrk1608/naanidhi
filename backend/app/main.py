@@ -17,6 +17,7 @@ from app.routers import (
     fx,
     imports,
     institutions,
+    investments,
     recurring,
     rules,
     transactions,
@@ -60,6 +61,7 @@ app.include_router(categories.router)
 app.include_router(rules.router)
 app.include_router(budgets.router)
 app.include_router(analytics.router)
+app.include_router(investments.router)
 app.include_router(recurring.router)
 app.include_router(fx.router)
 app.include_router(ai.router)

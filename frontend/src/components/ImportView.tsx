@@ -12,6 +12,15 @@ import {
 import { api } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
 
+const ACCOUNT_TYPE_OPTIONS = [
+  { value: "checking", label: "Checking" },
+  { value: "savings", label: "Savings" },
+  { value: "credit", label: "Credit Card" },
+  { value: "loan", label: "Loan" },
+  { value: "investment", label: "Investment" },
+  { value: "asset", label: "Asset" },
+];
+
 export function ImportView({ onImported }: { onImported: () => void }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -21,6 +30,8 @@ export function ImportView({ onImported }: { onImported: () => void }) {
   const [batches, setBatches] = useState<any[]>([]);
   const [watched, setWatched] = useState<any>({ imports_dir: "/data/imports", files: [] });
   const [selectedAccountId, setSelectedAccountId] = useState("");
+  const [snapshotDate, setSnapshotDate] = useState("");
+  const [accountTypeOverrides, setAccountTypeOverrides] = useState<Record<string, string>>({});
   const [forcedPreset, setForcedPreset] = useState("auto");
   const [useCustomCsv, setUseCustomCsv] = useState(false);
   const [customMap, setCustomMap] = useState({
@@ -52,7 +63,12 @@ export function ImportView({ onImported }: { onImported: () => void }) {
     loadMeta();
   }, []);
 
-  async function runPreview(files: File[], overridePreset?: string, overrideMap?: any) {
+  async function runPreview(
+    files: File[],
+    overridePreset?: string,
+    overrideMap?: any,
+    overrideTypes?: Record<string, string>
+  ) {
     if (!files.length) return;
     setBusy(true);
     setCommitResult(null);
@@ -60,6 +76,11 @@ export function ImportView({ onImported }: { onImported: () => void }) {
       const fd = new FormData();
       files.forEach((f) => fd.append("files", f));
       if (files.length === 1 && selectedAccountId) fd.append("account_id", selectedAccountId);
+      if (files.length === 1 && snapshotDate) fd.append("snapshot_date", snapshotDate);
+      const typesToSend = overrideTypes ?? accountTypeOverrides;
+      if (Object.keys(typesToSend).length > 0) {
+        fd.append("account_types_json", JSON.stringify(typesToSend));
+      }
       const presetVal = overridePreset ?? forcedPreset;
       if (files.length === 1 && presetVal && presetVal !== "auto") fd.append("forced_preset", presetVal);
       if (files.length === 1 && (overrideMap || useCustomCsv)) {
@@ -85,6 +106,10 @@ export function ImportView({ onImported }: { onImported: () => void }) {
       const fd = new FormData();
       selectedFiles.forEach((f) => fd.append("files", f));
       if (selectedFiles.length === 1 && selectedAccountId) fd.append("account_id", selectedAccountId);
+      if (selectedFiles.length === 1 && snapshotDate) fd.append("snapshot_date", snapshotDate);
+      if (Object.keys(accountTypeOverrides).length > 0) {
+        fd.append("account_types_json", JSON.stringify(accountTypeOverrides));
+      }
       if (selectedFiles.length === 1 && forcedPreset !== "auto") fd.append("forced_preset", forcedPreset);
       if (selectedFiles.length === 1 && useCustomCsv) {
         fd.append("custom_mapping_json", JSON.stringify(customMap));
@@ -94,6 +119,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
       setErrors(res.errors || []);
       setSelectedFiles([]);
       setPreviews([]);
+      setAccountTypeOverrides({});
       await loadMeta();
       onImported();
     } finally {
@@ -106,8 +132,10 @@ export function ImportView({ onImported }: { onImported: () => void }) {
     const arr = Array.from(fileList);
     setSelectedFiles(arr);
     setSelectedAccountId("");
+    setSnapshotDate("");
+    setAccountTypeOverrides({});
     setUseCustomCsv(false);
-    runPreview(arr);
+    runPreview(arr, undefined, undefined, {});
   }
 
   const singleHeaders: string[] = previews.length === 1 ? previews[0].csv_headers || [] : [];
@@ -167,8 +195,12 @@ export function ImportView({ onImported }: { onImported: () => void }) {
             <div key={r.batch_id} className="text-xs flex flex-wrap gap-3 tabular-nums">
               <strong>{r.filename}</strong>
               <span>→ {r.account_name}</span>
+              {r.account_type && (
+                <span className="capitalize">({r.account_type})</span>
+              )}
               <span>+{r.rows_imported} new</span>
               <span>{r.rows_skipped_duplicate} duplicate(s) skipped</span>
+              {r.holdings_imported > 0 && <span>{r.holdings_imported} holding(s) saved</span>}
               {r.transfers_paired > 0 && <span>{r.transfers_paired} transfer(s) paired</span>}
               {r.balance_extracted && <span>Balance updated: {r.balance_extracted}</span>}
             </div>
@@ -220,7 +252,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
           {/* Single-file target account & parser override controls */}
           {previews.length === 1 && (
             <div className="vf-card-subtle p-4 space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-medium mb-1">Target Account</label>
                   <select
@@ -238,6 +270,16 @@ export function ImportView({ onImported }: { onImported: () => void }) {
                       </option>
                     ))}
                   </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Snapshot Date (optional)</label>
+                  <input
+                    type="date"
+                    className="vf-input w-full text-xs"
+                    value={snapshotDate}
+                    onChange={(e) => setSnapshotDate(e.target.value)}
+                    title="Override statement date (helpful for historical Fidelity Positions CSVs)"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium mb-1">Bank Parser Preset</label>
@@ -334,17 +376,56 @@ export function ImportView({ onImported }: { onImported: () => void }) {
           )}
 
           {/* Individual File Previews */}
-          {previews.map((p) => (
+          {previews.map((p) => {
+            const currentType = accountTypeOverrides[p.filename] || p.account_type_hint || "checking";
+            const isOverridden = Boolean(accountTypeOverrides[p.filename]);
+            return (
             <div key={p.filename} className="border rounded-xl p-4 space-y-3" style={{ borderColor: "var(--vf-border)" }}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="font-semibold text-sm">{p.filename}</div>
+                  <div className="font-semibold text-sm flex flex-wrap items-center gap-2">
+                    <span>{p.filename}</span>
+                    {p.account_mask && (
+                      <span
+                        className="vf-badge text-[10px] tabular-nums"
+                        style={{ backgroundColor: "var(--vf-surface-subtle)", color: "var(--vf-ink-secondary)" }}
+                      >
+                        ••••{p.account_mask}
+                      </span>
+                    )}
+                  </div>
                   <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
                     Detected: <strong>{p.institution_name}</strong> ({p.parser_used}, {Math.round(p.confidence * 100)}%) · Target:{" "}
                     <strong>{p.matched_account_name || "Will auto-create account"}</strong>
                   </div>
                 </div>
-                <div className="flex flex-wrap gap-2 text-xs tabular-nums">
+                <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px]" style={{ color: "var(--vf-ink-muted)" }}>
+                      {isOverridden ? "Type:" : "Auto:"}
+                    </span>
+                    <select
+                      aria-label={`Account type for ${p.filename}`}
+                      className="vf-input text-xs py-1 px-2"
+                      value={currentType}
+                      onChange={(e) => {
+                        const next = { ...accountTypeOverrides, [p.filename]: e.target.value };
+                        setAccountTypeOverrides(next);
+                        runPreview(selectedFiles, undefined, undefined, next);
+                      }}
+                    >
+                      {ACCOUNT_TYPE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {p.holdings_count > 0 && (
+                    <span className="vf-badge" style={{ backgroundColor: "var(--vf-brand-soft)", color: "var(--vf-brand)" }}>
+                      {p.holdings_count} holding(s)
+                    </span>
+                  )}
                   <span className="vf-badge" style={{ backgroundColor: "var(--vf-positive-soft)", color: "var(--vf-positive)" }}>
                     +{p.rows_new} new
                   </span>
@@ -358,6 +439,49 @@ export function ImportView({ onImported }: { onImported: () => void }) {
                   )}
                 </div>
               </div>
+
+              {p.warnings?.length > 0 && (
+                <div className="text-[11px] space-y-0.5" style={{ color: "var(--vf-ink-muted)" }}>
+                  {p.warnings.map((w: string, i: number) => (
+                    <div key={i}>• {w}</div>
+                  ))}
+                </div>
+              )}
+
+              {p.sample_holdings?.length > 0 && (
+                <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                  <table className="vf-table w-full text-xs">
+                    <thead>
+                      <tr>
+                        <th>Symbol</th>
+                        <th>Description</th>
+                        <th>Asset Class</th>
+                        <th className="text-right">Shares</th>
+                        <th className="text-right">Cost Basis</th>
+                        <th className="text-right">Current Value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {p.sample_holdings.map((h: any, idx: number) => (
+                        <tr key={idx}>
+                          <td className="font-semibold">{h.symbol}</td>
+                          <td className="truncate max-w-[220px]" style={{ color: "var(--vf-ink-muted)" }}>
+                            {h.description}
+                          </td>
+                          <td>{h.asset_class}</td>
+                          <td className="text-right tabular-nums">{h.quantity ?? "—"}</td>
+                          <td className="text-right tabular-nums">
+                            {h.cost_basis ? formatMoney(h.cost_basis, p.currency) : "—"}
+                          </td>
+                          <td className="text-right tabular-nums font-medium">
+                            {formatMoney(h.current_value, p.currency)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
               {p.sample_transactions?.length > 0 && (
                 <div className="overflow-x-auto max-h-56 overflow-y-auto">
@@ -396,7 +520,8 @@ export function ImportView({ onImported }: { onImported: () => void }) {
                 </div>
               )}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

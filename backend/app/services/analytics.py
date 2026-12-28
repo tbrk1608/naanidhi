@@ -15,6 +15,7 @@ from app.models import (
     Budget,
     Category,
     Institution,
+    InvestmentHolding,
     RecurringSeries,
     Transaction,
 )
@@ -198,7 +199,6 @@ def compute_cash_flow(
     q = (
         select(Transaction)
         .where(
-            Transaction.is_transfer.is_(False),
             Transaction.is_excluded.is_(False),
             Transaction.posted_date >= start_date,
             Transaction.posted_date <= end_date,
@@ -209,9 +209,12 @@ def compute_cash_flow(
     if currency_filter and currency_filter.upper() != "ALL":
         txs = [t for t in txs if t.currency.upper() == currency_filter.upper()]
 
+    accounts_map = {a.id: a for a in db.scalars(select(Account)).all()}
+    tx_by_id = {t.id: t for t in txs}
     categories = {c.id: c for c in db.scalars(select(Category)).all()}
     monthly_totals: dict[str, dict[str, Decimal]] = {
-        mk: {"income": Decimal("0.00"), "expenses": Decimal("0.00")} for mk in month_keys
+        mk: {"income": Decimal("0.00"), "expenses": Decimal("0.00"), "invested": Decimal("0.00")}
+        for mk in month_keys
     }
 
     active_month = target_month or month_keys[-1]
@@ -224,9 +227,37 @@ def compute_cash_flow(
         mk = tx.posted_date.strftime("%Y-%m")
         if mk not in monthly_totals:
             continue
+
+        tx_acct = accounts_map.get(tx.account_id)
+        if tx.is_transfer:
+            # Count cash <-> investment flows once on the non-investment leg so
+            # we know how much of total income was invested without double-counting.
+            if tx_acct and tx_acct.type == "investment":
+                continue
+            partner = tx_by_id.get(tx.transfer_pair_id) if tx.transfer_pair_id else None
+            if partner is None and tx.transfer_pair_id:
+                partner = db.get(Transaction, tx.transfer_pair_id)
+            partner_acct = accounts_map.get(partner.account_id) if partner else None
+            cat = categories.get(tx.category_id)
+            is_inv_dest = bool(partner_acct and partner_acct.type == "investment")
+            is_savings_cat = bool(cat and cat.group_name == "Savings")
+            if is_inv_dest or (partner is None and is_savings_cat):
+                disp_amt = fx.convert(tx.amount, tx.currency, display_currency, tx.posted_date)
+                if disp_amt < 0:
+                    monthly_totals[mk]["invested"] += abs(disp_amt)
+                elif disp_amt > 0:
+                    monthly_totals[mk]["invested"] -= disp_amt
+            continue
+
         for cat_id, amt in _effective_tx_parts(tx, fx, display_currency):
             cat = categories.get(cat_id)
             if cat and cat.group_name == "Transfer":
+                continue
+            if cat and cat.group_name == "Savings":
+                if amt < 0:
+                    monthly_totals[mk]["invested"] += abs(amt)
+                elif amt > 0:
+                    monthly_totals[mk]["invested"] -= amt
                 continue
             if amt > 0:
                 monthly_totals[mk]["income"] += amt
@@ -241,15 +272,25 @@ def compute_cash_flow(
     for mk in month_keys:
         inc = monthly_totals[mk]["income"].quantize(Decimal("0.01"))
         exp = monthly_totals[mk]["expenses"].quantize(Decimal("0.01"))
+        inv = monthly_totals[mk]["invested"].quantize(Decimal("0.01"))
         net = (inc - exp).quantize(Decimal("0.01"))
+        cash_left = (inc - exp - inv).quantize(Decimal("0.01"))
         savings_rate = round(float(net / inc * 100), 1) if inc > 0 else 0.0
+        spent_pct = round(float(exp / inc * 100), 1) if inc > 0 else 0.0
+        invested_pct = round(float(inv / inc * 100), 1) if inc > 0 else 0.0
+        cash_left_pct = round(float(cash_left / inc * 100), 1) if inc > 0 else 0.0
         series.append(
             {
                 "month": mk,
                 "income": float(inc),
                 "expenses": float(exp),
+                "invested": float(inv),
+                "cash_left": float(cash_left),
                 "net_savings": float(net),
                 "savings_rate": savings_rate,
+                "spent_pct": spent_pct,
+                "invested_pct": invested_pct,
+                "cash_left_pct": cash_left_pct,
             }
         )
 
@@ -500,13 +541,349 @@ def compute_dashboard_overview(
         for t in recent_txs
     ]
 
+    # Determine latest "as of" date across transactions and balance snapshots
+    latest_tx_date = db.scalars(
+        select(Transaction.posted_date).order_by(desc(Transaction.posted_date)).limit(1)
+    ).first()
+    latest_snap_date = db.scalars(
+        select(BalanceSnapshot.snapshot_date).order_by(desc(BalanceSnapshot.snapshot_date)).limit(1)
+    ).first()
+    as_of_candidates = [d for d in (latest_tx_date, latest_snap_date) if d is not None]
+    as_of_date = max(as_of_candidates) if as_of_candidates else today
+
     return {
         "display_currency": display_currency,
         "usd_to_inr_rate": float(fx.get_usd_to_inr()),
+        "as_of_date": as_of_date.isoformat(),
         "net_worth": net_worth,
         "cash_flow": cash_flow,
         "budgets": budgets,
         "upcoming_bills": upcoming_out,
         "institution_freshness": freshness,
         "recent_transactions": recent_out,
+    }
+
+
+def compute_investments_overview(
+    db: Session,
+    display_currency: str = "USD",
+    currency_filter: str | None = None,
+    months: int = 6,
+    account_id: Any | None = None,
+) -> dict[str, Any]:
+    fx = FxConverter(db)
+    q = (
+        select(Account)
+        .where(Account.type.in_(["investment", "asset"]), Account.is_hidden.is_(False))
+        .options(selectinload(Account.institution))
+        .order_by(Account.type.asc(), Account.name.asc())
+    )
+    all_portfolio_accounts = list(db.scalars(q).all())
+    if currency_filter and currency_filter.upper() != "ALL":
+        all_portfolio_accounts = [
+            a for a in all_portfolio_accounts if a.currency.upper() == currency_filter.upper()
+        ]
+
+    all_inv_accounts = [a for a in all_portfolio_accounts if a.type == "investment"]
+    manual_asset_accounts = [a for a in all_portfolio_accounts if a.type == "asset"]
+
+    selected_accounts = (
+        [a for a in all_inv_accounts if str(a.id) == str(account_id)]
+        if account_id
+        else all_inv_accounts
+    )
+    acct_ids = [a.id for a in selected_accounts]
+    acct_map = {a.id: a for a in selected_accounts}
+
+    manual_assets_total = sum(
+        (fx.convert(a.current_balance, a.currency, display_currency) for a in manual_asset_accounts),
+        Decimal("0.00"),
+    ).quantize(Decimal("0.01"))
+    manual_assets_out = [
+        {
+            "id": str(a.id),
+            "name": a.name,
+            "institution_name": a.institution.name if a.institution else "Manual Asset",
+            "logo_color": a.institution.logo_color if a.institution else "#B45309",
+            "current_balance": float(a.current_balance),
+            "display_value": float(fx.convert(a.current_balance, a.currency, display_currency).quantize(Decimal("0.01"))),
+            "currency": a.currency,
+            "include_in_net_worth": a.include_in_net_worth,
+        }
+        for a in manual_asset_accounts
+    ]
+
+    total_value = sum(
+        (fx.convert(a.current_balance, a.currency, display_currency) for a in selected_accounts),
+        Decimal("0.00"),
+    ).quantize(Decimal("0.01"))
+
+    # Historical balance snapshots
+    today = date.today()
+    cutoff = date(2000, 1, 1) if months <= 0 else (today - timedelta(days=max(31, months * 31)))
+    snapshots = (
+        list(
+            db.scalars(
+                select(BalanceSnapshot)
+                .where(
+                    and_(
+                        BalanceSnapshot.account_id.in_(acct_ids),
+                        BalanceSnapshot.snapshot_date >= cutoff,
+                    )
+                )
+                .order_by(BalanceSnapshot.snapshot_date.asc())
+            ).all()
+        )
+        if acct_ids
+        else []
+    )
+    snaps_by_acct: dict[Any, list[BalanceSnapshot]] = defaultdict(list)
+    for s in snapshots:
+        snaps_by_acct[s.account_id].append(s)
+
+    unique_dates = sorted({s.snapshot_date for s in snapshots})
+    if selected_accounts and (not unique_dates or unique_dates[-1] < today):
+        unique_dates.append(today)
+
+    history: list[dict[str, Any]] = []
+    for dt in unique_dates:
+        total_d = Decimal("0.00")
+        by_account: dict[str, float] = {}
+        for aid, acc in acct_map.items():
+            chosen = None
+            for s in snaps_by_acct.get(aid, []):
+                if s.snapshot_date <= dt:
+                    chosen = s.balance
+                else:
+                    break
+            if chosen is None:
+                if dt == today:
+                    chosen = acc.current_balance
+                else:
+                    continue
+            val = fx.convert(chosen, acc.currency, display_currency, dt).quantize(Decimal("0.01"))
+            total_d += val
+            by_account[str(aid)] = float(val)
+        history.append(
+            {
+                "date": dt.isoformat(),
+                "total_value": float(total_d.quantize(Decimal("0.01"))),
+                "by_account": by_account,
+            }
+        )
+
+    period_change = Decimal("0.00")
+    period_change_pct = 0.0
+    if len(history) >= 2:
+        first_val = Decimal(str(history[0]["total_value"]))
+        period_change = (total_value - first_val).quantize(Decimal("0.01"))
+        if first_val > 0:
+            period_change_pct = round(float(period_change / first_val * 100), 2)
+
+    # Contributions & dividends in selected window
+    net_contributions = Decimal("0.00")
+    dividends_interest = Decimal("0.00")
+    inv_txs: list[Transaction] = []
+    if acct_ids:
+        tx_q = (
+            select(Transaction)
+            .where(
+                and_(
+                    Transaction.account_id.in_(acct_ids),
+                    Transaction.is_excluded.is_(False),
+                    Transaction.posted_date >= cutoff,
+                )
+            )
+            .options(selectinload(Transaction.category), selectinload(Transaction.account))
+            .order_by(desc(Transaction.posted_date), desc(Transaction.created_at))
+        )
+        inv_txs = list(db.scalars(tx_q).all())
+        for t in inv_txs:
+            disp_amt = fx.convert(t.amount, t.currency, display_currency, t.posted_date)
+            cat_name = t.category.name.lower() if t.category else ""
+            cat_group = t.category.group_name if t.category else ""
+            if t.is_transfer or cat_group == "Savings" or "contribution" in cat_name:
+                net_contributions += disp_amt
+            elif disp_amt > 0 and ("dividend" in cat_name or "interest" in cat_name):
+                dividends_interest += disp_amt
+
+    net_contributions = net_contributions.quantize(Decimal("0.01"))
+    dividends_interest = dividends_interest.quantize(Decimal("0.01"))
+    market_growth = (period_change - net_contributions).quantize(Decimal("0.01"))
+
+    # Per-account period change & holdings count
+    all_holdings_rows = (
+        list(
+            db.scalars(
+                select(InvestmentHolding)
+                .where(InvestmentHolding.account_id.in_(acct_ids))
+                .order_by(InvestmentHolding.snapshot_date.desc(), InvestmentHolding.current_value.desc())
+            ).all()
+        )
+        if acct_ids
+        else []
+    )
+    latest_date_by_acct: dict[Any, date] = {}
+    latest_holdings: list[InvestmentHolding] = []
+    for h in all_holdings_rows:
+        if h.account_id not in latest_date_by_acct:
+            latest_date_by_acct[h.account_id] = h.snapshot_date
+        if h.snapshot_date == latest_date_by_acct[h.account_id]:
+            latest_holdings.append(h)
+
+    holdings_count_by_acct: dict[str, int] = defaultdict(int)
+    for h in latest_holdings:
+        holdings_count_by_acct[str(h.account_id)] += 1
+
+    # Enrich accounts list with period change & holdings count
+    enriched_accounts = []
+    for acc in all_inv_accounts:
+        aid = str(acc.id)
+        curr_v = fx.convert(acc.current_balance, acc.currency, display_currency).quantize(Decimal("0.01"))
+        snaps = snaps_by_acct.get(acc.id, [])
+        if len(snaps) >= 2:
+            start_v = fx.convert(snaps[0].balance, acc.currency, display_currency, snaps[0].snapshot_date)
+            chg = (curr_v - start_v).quantize(Decimal("0.01"))
+            chg_pct = round(float(chg / start_v * 100), 2) if start_v > 0 else 0.0
+        else:
+            chg = Decimal("0.00")
+            chg_pct = 0.0
+        enriched_accounts.append(
+            {
+                "id": aid,
+                "name": acc.name,
+                "institution_name": acc.institution.name if acc.institution else "",
+                "logo_color": acc.institution.logo_color if acc.institution else "#0F766E",
+                "mask_last4": acc.mask_last4,
+                "currency": acc.currency,
+                "current_value": float(curr_v),
+                "period_change": float(chg),
+                "period_change_pct": chg_pct,
+                "last_imported_at": acc.last_imported_at.isoformat() if acc.last_imported_at else None,
+                "latest_holdings_date": latest_date_by_acct[acc.id].isoformat() if acc.id in latest_date_by_acct else None,
+                "holdings_count": holdings_count_by_acct.get(aid, 0),
+            }
+        )
+
+    # Holdings output + cost basis totals + asset class allocation
+    total_holdings_val = Decimal("0.00")
+    total_cost_basis = Decimal("0.00")
+    total_gain_loss = Decimal("0.00")
+    has_cost_basis = False
+    alloc_map: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    holdings_out = []
+
+    for h in latest_holdings:
+        disp_val = fx.convert(h.current_value, h.currency, display_currency, h.snapshot_date).quantize(Decimal("0.01"))
+        disp_basis = (
+            fx.convert(h.cost_basis, h.currency, display_currency, h.snapshot_date).quantize(Decimal("0.01"))
+            if h.cost_basis is not None
+            else None
+        )
+        disp_gl = (
+            fx.convert(h.total_gain_loss, h.currency, display_currency, h.snapshot_date).quantize(Decimal("0.01"))
+            if h.total_gain_loss is not None
+            else ((disp_val - disp_basis).quantize(Decimal("0.01")) if disp_basis is not None else None)
+        )
+        gl_pct = (
+            float(h.total_gain_loss_pct)
+            if h.total_gain_loss_pct is not None
+            else (round(float(disp_gl / disp_basis * 100), 2) if (disp_basis and disp_basis > 0 and disp_gl is not None) else None)
+        )
+
+        total_holdings_val += disp_val
+        alloc_map[h.asset_class] += disp_val
+        if disp_basis is not None:
+            has_cost_basis = True
+            total_cost_basis += disp_basis
+            total_gain_loss += disp_gl if disp_gl is not None else (disp_val - disp_basis)
+
+        acc = acct_map.get(h.account_id)
+        holdings_out.append(
+            {
+                "id": str(h.id),
+                "account_id": str(h.account_id),
+                "account_name": acc.name if acc else "",
+                "symbol": h.symbol,
+                "description": h.description,
+                "asset_class": h.asset_class,
+                "snapshot_date": h.snapshot_date.isoformat(),
+                "quantity": float(h.quantity) if h.quantity is not None else None,
+                "last_price": float(h.last_price) if h.last_price is not None else None,
+                "current_value": float(disp_val),
+                "cost_basis": float(disp_basis) if disp_basis is not None else None,
+                "total_gain_loss": float(disp_gl) if disp_gl is not None else None,
+                "total_gain_loss_pct": gl_pct,
+                "currency": h.currency,
+                "weight_pct": 0.0,
+            }
+        )
+
+    holdings_out.sort(key=lambda x: x["current_value"], reverse=True)
+    for item in holdings_out:
+        if total_holdings_val > 0:
+            item["weight_pct"] = round(item["current_value"] / float(total_holdings_val) * 100, 1)
+
+    alloc_colors = {
+        "US Equity / Index": "#0F766E",
+        "Equity / ETF": "#1D4ED8",
+        "International Equity": "#0284C7",
+        "Target Date Fund": "#059669",
+        "Bonds / Fixed Income": "#B45309",
+        "Cash / Money Market": "#64748B",
+    }
+    allocation = [
+        {
+            "asset_class": k,
+            "amount": float(v.quantize(Decimal("0.01"))),
+            "weight_pct": round(float(v / total_holdings_val * 100), 1) if total_holdings_val > 0 else 0.0,
+            "color": alloc_colors.get(k, "#475569"),
+        }
+        for k, v in sorted(alloc_map.items(), key=lambda x: x[1], reverse=True)
+    ]
+
+    recent_activity = [
+        {
+            "id": str(t.id),
+            "posted_date": t.posted_date.isoformat(),
+            "account_name": t.account.name if t.account else "",
+            "merchant_name": t.merchant_name,
+            "raw_description": t.raw_description,
+            "category_name": t.category.name if t.category else "Investment Activity",
+            "amount": float(t.amount),
+            "display_amount": float(fx.convert(t.amount, t.currency, display_currency, t.posted_date)),
+            "currency": t.currency,
+            "is_transfer": t.is_transfer,
+        }
+        for t in inv_txs[:25]
+    ]
+
+    unrealized_pct = (
+        round(float(total_gain_loss / total_cost_basis * 100), 2)
+        if has_cost_basis and total_cost_basis > 0
+        else None
+    )
+
+    return {
+        "display_currency": display_currency,
+        "months": months,
+        "selected_account_id": str(account_id) if account_id else None,
+        "total_value": float(total_value),
+        "manual_assets_total": float(manual_assets_total),
+        "combined_total": float((total_value + manual_assets_total).quantize(Decimal("0.01"))),
+        "period_change": float(period_change),
+        "period_change_pct": period_change_pct,
+        "net_contributions": float(net_contributions),
+        "market_growth": float(market_growth),
+        "dividends_interest": float(dividends_interest),
+        "has_cost_basis": has_cost_basis,
+        "total_cost_basis": float(total_cost_basis.quantize(Decimal("0.01"))) if has_cost_basis else None,
+        "total_unrealized_gain_loss": float(total_gain_loss.quantize(Decimal("0.01"))) if has_cost_basis else None,
+        "total_unrealized_gain_loss_pct": unrealized_pct,
+        "history": history,
+        "accounts": enriched_accounts,
+        "manual_assets": manual_assets_out,
+        "holdings": holdings_out,
+        "allocation": allocation,
+        "recent_activity": recent_activity,
     }

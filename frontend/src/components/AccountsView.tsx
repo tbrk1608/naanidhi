@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Building2, CreditCard, Landmark, Plus, RefreshCw, TrendingUp } from "lucide-react";
+import { Building2, CreditCard, Landmark, Plus, Trash2, TrendingUp } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
 
@@ -24,7 +24,7 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
   const [nw, setNw] = useState<any>(null);
   const [months, setMonths] = useState(6);
   const [showAdd, setShowAdd] = useState(false);
-  const [editingBal, setEditingBal] = useState<{ id: string; name: string; currency: string; val: string } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<{ id: string; name: string; txCount: number } | null>(null);
 
   const [newAcc, setNewAcc] = useState({
     institution_id: "",
@@ -61,11 +61,10 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
     load();
   }
 
-  async function handleUpdateBalance(e: React.FormEvent) {
-    e.preventDefault();
-    if (!editingBal) return;
-    await api.recordSnapshot(editingBal.id, new Date().toISOString().slice(0, 10), editingBal.val);
-    setEditingBal(null);
+  async function handleDeleteAccount() {
+    if (!confirmDelete) return;
+    await api.deleteAccount(confirmDelete.id);
+    setConfirmDelete(null);
     load();
   }
 
@@ -213,18 +212,18 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
                         )}
                       </div>
                       <button
-                        title="Update balance snapshot"
+                        title="Delete account"
                         onClick={() =>
-                          setEditingBal({
+                          setConfirmDelete({
                             id: acc.id,
                             name: acc.name,
-                            currency: acc.currency,
-                            val: String(acc.current_balance),
+                            txCount: acc.transaction_count || 0,
                           })
                         }
                         className="vf-btn-secondary p-1.5"
+                        style={{ color: "var(--vf-negative)" }}
                       >
-                        <RefreshCw className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
@@ -335,33 +334,28 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
         </div>
       )}
 
-      {/* Update Balance Snapshot Modal */}
-      {editingBal && (
+      {/* Delete Account Confirmation Modal */}
+      {confirmDelete && (
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
           <div className="vf-card w-full max-w-sm p-6">
-            <h3 className="text-base font-semibold mb-1">Update Balance</h3>
-            <p className="text-xs mb-4" style={{ color: "var(--vf-ink-muted)" }}>
-              {editingBal.name} ({editingBal.currency}) — records a Net Worth snapshot for today.
+            <h3 className="text-base font-semibold mb-1">Delete Account</h3>
+            <p className="text-xs mb-5" style={{ color: "var(--vf-ink-muted)" }}>
+              Delete <strong>{confirmDelete.name}</strong>? This will also remove its{" "}
+              <strong>{confirmDelete.txCount}</strong> transaction(s) and balance snapshots. This cannot be undone.
             </p>
-            <form onSubmit={handleUpdateBalance} className="space-y-4">
-              <input
-                type="number"
-                step="0.01"
-                className="vf-input w-full tabular-nums text-base"
-                value={editingBal.val}
-                onChange={(e) => setEditingBal({ ...editingBal, val: e.target.value })}
-                autoFocus
-                required
-              />
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setEditingBal(null)} className="vf-btn-secondary">
-                  Cancel
-                </button>
-                <button type="submit" className="vf-btn-primary">
-                  Save Balance
-                </button>
-              </div>
-            </form>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setConfirmDelete(null)} className="vf-btn-secondary">
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteAccount}
+                className="vf-btn-primary"
+                style={{ backgroundColor: "var(--vf-negative)" }}
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Delete Account
+              </button>
+            </div>
           </div>
         </div>
       )}

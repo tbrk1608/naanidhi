@@ -16,6 +16,7 @@ from app.models import (
     Category,
     FxRate,
     Institution,
+    InvestmentHolding,
     RecurringSeries,
     Rule,
     Transaction,
@@ -217,7 +218,44 @@ def seed_demo_data(db: Session, force: bool = False) -> bool:
                 )
             )
 
-    # Seed starter categorization rules
+    # Seed realistic holdings for Fidelity Brokerage ($112,800), Fidelity 401(k) ($148,500), and Wealthfront Index ($64,300)
+    demo_holdings = [
+        ("Fidelity Brokerage", "FXAIX", "FIDELITY 500 INDEX", Decimal("320.000000"), Decimal("205.0000"), Decimal("65600.00"), Decimal("52400.00"), "US Equity / Index"),
+        ("Fidelity Brokerage", "VXUS", "VANGUARD TOTAL INTL STOCK ETF", Decimal("410.000000"), Decimal("64.0000"), Decimal("26240.00"), Decimal("22900.00"), "International Equity"),
+        ("Fidelity Brokerage", "SCHD", "SCHWAB US DIVIDEND EQUITY ETF", Decimal("180.000000"), Decimal("82.0000"), Decimal("14760.00"), Decimal("13100.00"), "US Equity / Index"),
+        ("Fidelity Brokerage", "SPAXX", "FIDELITY GOVT MONEY MARKET", Decimal("6200.000000"), Decimal("1.0000"), Decimal("6200.00"), Decimal("6200.00"), "Cash / Money Market"),
+        ("Fidelity 401(k)", "FIPFX", "FIDELITY FREEDOM INDEX 2050", Decimal("2950.000000"), Decimal("35.0000"), Decimal("103250.00"), Decimal("82500.00"), "Target Date Fund"),
+        ("Fidelity 401(k)", "FSKAX", "FIDELITY TOTAL MARKET INDEX", Decimal("285.000000"), Decimal("130.0000"), Decimal("37050.00"), Decimal("29400.00"), "US Equity / Index"),
+        ("Fidelity 401(k)", "FXNAX", "FIDELITY US BOND INDEX", Decimal("788.461538"), Decimal("10.4000"), Decimal("8200.00"), Decimal("8100.00"), "Bonds / Fixed Income"),
+        ("Wealthfront Automated Index", "VTI", "VANGUARD TOTAL STOCK MARKET ETF", Decimal("155.000000"), Decimal("290.0000"), Decimal("44950.00"), Decimal("36800.00"), "US Equity / Index"),
+        ("Wealthfront Automated Index", "VEA", "VANGUARD FTSE DEVELOPED MARKETS", Decimal("240.000000"), Decimal("52.0000"), Decimal("12480.00"), Decimal("10900.00"), "International Equity"),
+        ("Wealthfront Automated Index", "MUB", "ISHARES NATIONAL MUNI BOND ETF", Decimal("64.205607"), Decimal("107.0000"), Decimal("6870.00"), Decimal("6750.00"), "Bonds / Fixed Income"),
+    ]
+    for acc_name, sym, desc, qty, price, val, basis, asset_cls in demo_holdings:
+        if acc_name not in acc_map:
+            continue
+        gl = (val - basis).quantize(Decimal("0.01"))
+        gl_pct = (gl / basis * Decimal("100")).quantize(Decimal("0.01")) if basis > 0 else Decimal("0.00")
+        db.add(
+            InvestmentHolding(
+                account_id=acc_map[acc_name].id,
+                snapshot_date=today,
+                symbol=sym,
+                description=desc,
+                quantity=qty,
+                last_price=price,
+                current_value=val,
+                cost_basis=basis,
+                total_gain_loss=gl,
+                total_gain_loss_pct=gl_pct,
+                asset_class=asset_cls,
+                currency="USD",
+                source="seed",
+            )
+        )
+
+    # Seed starter categorization rules (without duplicating if user rules already exist)
+    existing_rule_names = {r.name for r in db.scalars(select(Rule)).all()}
     starter_rules = [
         ("Trader Joe's -> Groceries", 10, {"merchant_contains": "TRADER JOE"}, {"rename_merchant": "Trader Joe's", "category_id": str(cat_map["Groceries"].id)}),
         ("Whole Foods -> Groceries", 20, {"merchant_contains": "WHOLE FOODS"}, {"rename_merchant": "Whole Foods Market", "category_id": str(cat_map["Groceries"].id)}),
@@ -226,7 +264,8 @@ def seed_demo_data(db: Session, force: bool = False) -> bool:
         ("Swiggy / Zomato -> India Local", 50, {"merchant_contains": "SWIGGY", "currency": "INR"}, {"category_id": str(cat_map["India Local & Family"].id)}),
     ]
     for name, priority, cond, act in starter_rules:
-        db.add(Rule(name=name, priority=priority, conditions=cond, actions=act, enabled=True))
+        if name not in existing_rule_names:
+            db.add(Rule(name=name, priority=priority, conditions=cond, actions=act, enabled=True))
 
     # Build 6 months of realistic transactions across USD + INR
     tx_counter = 0
@@ -432,11 +471,11 @@ def seed_demo_data(db: Session, force: bool = False) -> bool:
 
 
 def clear_all_user_data(db: Session) -> None:
-    """Clear transactions, accounts, budgets, rules, recurring series, and demo flag for fresh real usage."""
+    """Clear transactions, accounts, budgets, and recurring series while preserving user rules and demo flag reset."""
     db.query(Transaction).delete()
     db.query(RecurringSeries).delete()
     db.query(Budget).delete()
-    db.query(Rule).delete()
+    db.query(InvestmentHolding).delete()
     db.query(BalanceSnapshot).delete()
     db.query(Account).delete()
     for inst in db.scalars(select(Institution)).all():
