@@ -329,8 +329,9 @@ class FidelityParser(BaseStatementParser):
             )
 
         if latest_bal is not None:
-            stmt.ending_balance = latest_bal
-            stmt.balance_date = latest_date
+            stmt.warnings.append(
+                f"Uninvested cash balance (${latest_bal:,.2f}) was not saved as total portfolio value; upload a Fidelity Positions CSV for full portfolio snapshots."
+            )
         return stmt
 
     def _parse_pdf(self, filename: str, content: bytes) -> ParsedStatement:

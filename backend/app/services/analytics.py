@@ -651,11 +651,41 @@ def compute_investments_overview(
         if acct_ids
         else []
     )
-    snaps_by_acct: dict[Any, list[BalanceSnapshot]] = defaultdict(list)
-    for s in snapshots:
-        snaps_by_acct[s.account_id].append(s)
+    # Pre-fetch latest cash/money-market holding total per account so we can ignore
+    # stale cash-only BalanceSnapshots created by older Fidelity Activity CSV imports.
+    cash_holding_by_acct: dict[Any, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    if acct_ids:
+        _all_h = list(
+            db.scalars(select(InvestmentHolding).where(InvestmentHolding.account_id.in_(acct_ids))).all()
+        )
+        _latest_h_date: dict[Any, date] = {}
+        for h in _all_h:
+            prev_d = _latest_h_date.get(h.account_id)
+            if prev_d is None or h.snapshot_date > prev_d:
+                _latest_h_date[h.account_id] = h.snapshot_date
+        for h in _all_h:
+            if h.snapshot_date == _latest_h_date.get(h.account_id):
+                ac = (h.asset_class or "").lower()
+                if "cash" in ac or "money market" in ac:
+                    cash_holding_by_acct[h.account_id] += h.current_value
 
-    unique_dates = sorted({s.snapshot_date for s in snapshots})
+    snaps_by_acct: dict[Any, list[BalanceSnapshot]] = defaultdict(list)
+    filtered_dates: set[date] = set()
+    for s in snapshots:
+        acc = acct_map.get(s.account_id)
+        cash_val = cash_holding_by_acct.get(s.account_id, Decimal("0.00"))
+        if (
+            acc
+            and cash_val > 0
+            and acc.current_balance > cash_val * Decimal("4")
+            and abs(s.balance - cash_val) <= Decimal("1.00")
+        ):
+            # Ignore cash-only snapshot (e.g. SPAXX** balance from Activity CSV)
+            continue
+        snaps_by_acct[s.account_id].append(s)
+        filtered_dates.add(s.snapshot_date)
+
+    unique_dates = sorted(filtered_dates)
     if selected_accounts and (not unique_dates or unique_dates[-1] < today):
         unique_dates.append(today)
 
