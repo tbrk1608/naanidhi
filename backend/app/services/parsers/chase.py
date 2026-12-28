@@ -24,6 +24,7 @@ _MORTGAGE_KEYWORDS = (
     "principal balance",
     "escrow balance",
     "loan number",
+    "unapplied",
 )
 
 _PRINCIPAL_PATTERNS = [
@@ -223,54 +224,131 @@ class ChaseParser(BaseStatementParser):
         if due_m:
             stmt.warnings.append(f"Monthly payment due: ${due_m.group(1)}")
 
-        # Parse dated transaction activity lines: MM/DD/YYYY (or MM/DD/YY) Description $Amount
-        # Focus on "Transaction Activity" section if present, else scan full text carefully
-        activity_section = text
-        act_match = re.search(r"(?is)transaction\s+activity(.*?)(?:important\s+messages|explanation\s+of\s+amount\s+due|past\s+payments\s+breakdown|$)", text)
-        if act_match:
-            activity_section = act_match.group(1)
-
-        line_re = re.compile(
-            r"^\s*(?P<date>\d{1,2}/\d{1,2}/\d{2,4})\s+(?P<desc>[A-Za-z0-9#.,/&'\-() ]+?)\s+(?P<amt>[-+(]?\$?\s*[\d,]+\.\d{2}\)?)\s*$"
-        )
+        # Parse mortgage transaction activity.
+        # 1) Prefer structured PDF tables (handles Date | Description | Amount | Balance | Unapplied | Status).
         skip_desc_words = ("due date", "statement date", "maturity date", "billing period", "payment due")
         latest_tx_date: date | None = None
+        latest_running_bal = None
 
-        for raw_line in activity_section.splitlines():
-            m = line_re.match(raw_line)
-            if not m:
-                continue
-            desc = re.sub(r"\s{2,}", " ", m.group("desc")).strip()
-            if not desc or any(w in desc.lower() for w in skip_desc_words):
-                continue
-            dt = parse_date_flexible(m.group("date"))
-            amt = parse_decimal(m.group("amt"))
+        def _append_mortgage_tx(dt: date, desc: str, amt, running_bal=None, status_text: str = "") -> None:
+            nonlocal latest_tx_date, latest_running_bal
             if not dt or amt is None or amt == 0:
-                continue
-
-            # For a mortgage loan ledger: payments received reduce loan balance (positive inflow)
-            # while escrow disbursements/fees/interest charges are outflows (negative)
-            desc_low = desc.lower()
+                return
+            cleaned_desc = re.sub(r"\s{2,}", " ", desc).strip()
+            if not cleaned_desc or any(w in cleaned_desc.lower() for w in skip_desc_words):
+                return
+            desc_low = cleaned_desc.lower()
             if any(k in desc_low for k in ("payment", "credit", "refund", "reversal")) and amt < 0:
                 amt = abs(amt)
             elif any(k in desc_low for k in ("disbursement", "insurance", "property tax", "tax disbursement", "fee", "late charge")) and amt > 0:
                 amt = -abs(amt)
-
+            if status_text and status_text.strip() and status_text.strip().lower() not in ("—", "-", "n/a"):
+                full_desc = f"{cleaned_desc} ({status_text.strip()})"
+            else:
+                full_desc = cleaned_desc
             if latest_tx_date is None or dt > latest_tx_date:
                 latest_tx_date = dt
-
+            if running_bal is not None and (latest_tx_date is None or dt >= latest_tx_date):
+                latest_running_bal = abs(running_bal)
             stmt.transactions.append(
                 ParsedTransaction(
                     posted_date=dt,
                     amount=amt,
-                    raw_description=desc,
-                    merchant_name=clean_merchant_name(desc),
+                    raw_description=full_desc,
+                    merchant_name=clean_merchant_name(cleaned_desc),
                     currency="USD",
                     suggested_category="Rent & Housing" if "payment" in desc_low else None,
+                    running_balance=abs(running_bal) if running_bal is not None else None,
                     account_mask=stmt.account_mask,
                 )
             )
 
+        with pdfplumber.open(io.BytesIO(content)) as pdf:
+            for page in pdf.pages:
+                try:
+                    tables = page.extract_tables() or []
+                except Exception:
+                    tables = []
+                for tbl in tables:
+                    if not tbl or len(tbl) < 2:
+                        continue
+                    header_idx = None
+                    date_idx = desc_idx = amt_idx = bal_idx = status_idx = None
+                    for r_i, row in enumerate(tbl[:4]):
+                        cells = [(c or "").replace("\n", " ").strip().lower() for c in row]
+                        if not any(cells):
+                            continue
+                        d_i = next((i for i, c in enumerate(cells) if "date" in c), None)
+                        t_i = next((i for i, c in enumerate(cells) if any(k in c for k in ("description", "activity", "details", "transaction"))), None)
+                        a_i = next((i for i, c in enumerate(cells) if any(k in c for k in ("amount", "payment")) and "balance" not in c and "unapplied" not in c), None)
+                        if d_i is not None and a_i is not None:
+                            header_idx = r_i
+                            date_idx = d_i
+                            desc_idx = t_i
+                            amt_idx = a_i
+                            bal_idx = next((i for i, c in enumerate(cells) if "balance" in c and "unapplied" not in c), None)
+                            status_idx = next((i for i, c in enumerate(cells) if "status" in c), None)
+                            break
+                    if header_idx is None or date_idx is None or amt_idx is None:
+                        continue
+                    for row in tbl[header_idx + 1 :]:
+                        if not row or len(row) <= max(date_idx, amt_idx):
+                            continue
+                        raw_dt = (row[date_idx] or "").replace("\n", " ").strip()
+                        dt = parse_date_flexible(raw_dt)
+                        raw_amt = (row[amt_idx] or "").replace("\n", " ").strip()
+                        amt = parse_decimal(raw_amt)
+                        if not dt or amt is None:
+                            continue
+                        if desc_idx is not None and desc_idx < len(row):
+                            raw_desc = (row[desc_idx] or "").replace("\n", " ").strip()
+                        else:
+                            raw_desc = "Mortgage Transaction"
+                        bal = None
+                        if bal_idx is not None and bal_idx < len(row):
+                            bal = parse_decimal((row[bal_idx] or "").replace("\n", " ").strip())
+                        status_txt = ""
+                        if status_idx is not None and status_idx < len(row):
+                            status_txt = (row[status_idx] or "").replace("\n", " ").strip()
+                        _append_mortgage_tx(dt, raw_desc, amt, bal, status_txt)
+
+        # 2) Fallback: multi-column text lines when PDF has no bordered tables.
+        # Matches: Date  Description  Amount  [Balance]  [Unapplied]  [Status]
+        if not stmt.transactions:
+            activity_section = text
+            act_match = re.search(
+                r"(?is)transaction\s+activity(.*?)(?:important\s+messages|explanation\s+of\s+amount\s+due|past\s+payments\s+breakdown|$)",
+                text,
+            )
+            if act_match:
+                activity_section = act_match.group(1)
+
+            date_tok = r"(?:\d{1,2}/\d{1,2}/\d{2,4}|\d{4}-\d{2}-\d{2}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})"
+            amt_tok = r"[-+(]?\$?\s*[\d,]+\.\d{2}\)?"
+            line_re = re.compile(
+                rf"^\s*(?P<date>{date_tok})\s+(?P<desc>.+?)\s+(?P<rest>{amt_tok}(?:\s+{amt_tok})*)"
+                r"(?:\s+(?P<status>[A-Za-z][A-Za-z \-]{1,24}))?\s*$"
+            )
+            amt_find_re = re.compile(amt_tok)
+
+            for raw_line in activity_section.splitlines():
+                m = line_re.match(raw_line)
+                if not m:
+                    continue
+                dt = parse_date_flexible(m.group("date"))
+                if not dt:
+                    continue
+                amts = [parse_decimal(x) for x in amt_find_re.findall(m.group("rest"))]
+                amts = [a for a in amts if a is not None]
+                if not amts:
+                    continue
+                amt = amts[0]
+                bal = amts[1] if len(amts) >= 2 else None
+                status_txt = (m.group("status") or "").strip()
+                _append_mortgage_tx(dt, m.group("desc"), amt, bal, status_txt)
+
+        if stmt.ending_balance is None and latest_running_bal is not None:
+            stmt.ending_balance = latest_running_bal
         if stmt.ending_balance is not None:
             stmt.balance_date = stmt_date or latest_tx_date or date.today()
         if stmt.ending_balance is not None and not stmt.transactions:
