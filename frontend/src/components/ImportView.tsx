@@ -23,11 +23,53 @@ const ACCOUNT_TYPE_OPTIONS = [
   { value: "asset", label: "Asset" },
 ];
 
+function parseCsvLine(line: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === "," && !inQuotes) {
+      out.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+async function extractCsvHeaders(file: File): Promise<string[]> {
+  try {
+    const slice = await file.slice(0, 16384).text();
+    const cleaned = slice.replace(/^\uFEFF/, "");
+    const lines = cleaned.split(/\r?\n/);
+    for (const raw of lines) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const cols = parseCsvLine(trimmed).filter(Boolean);
+      if (cols.length >= 2) return cols;
+    }
+  } catch {
+    // ignore read errors
+  }
+  return [];
+}
+
 export function ImportView({ onImported }: { onImported: () => void }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [previews, setPreviews] = useState<any[]>([]);
   const [errors, setErrors] = useState<any[]>([]);
+  const [localCsvHeaders, setLocalCsvHeaders] = useState<string[]>([]);
   const [accounts, setAccounts] = useState<any[]>([]);
   const [batches, setBatches] = useState<any[]>([]);
   const [watched, setWatched] = useState<any>({ imports_dir: "/data/imports", files: [] });
@@ -90,13 +132,26 @@ export function ImportView({ onImported }: { onImported: () => void }) {
         fd.append("custom_mapping_json", JSON.stringify(overrideMap || customMap));
       }
       const res = await api.previewImports(fd);
-      setPreviews(res.previews || []);
-      setErrors(res.errors || []);
-      if (res.previews?.length === 1 && res.previews[0].matched_account_id && !selectedAccountId) {
-        setSelectedAccountId(res.previews[0].matched_account_id);
+      const nextPreviews = res.previews || [];
+      const nextErrors = res.errors || [];
+      setPreviews(nextPreviews);
+      setErrors(nextErrors);
+      if (nextPreviews.length === 1 && nextPreviews[0].matched_account_id && !selectedAccountId) {
+        setSelectedAccountId(nextPreviews[0].matched_account_id);
+      }
+      if (
+        files.length === 1 &&
+        nextPreviews.length === 0 &&
+        nextErrors.length > 0 &&
+        files[0].name.toLowerCase().endsWith(".csv")
+      ) {
+        setUseCustomCsv(true);
       }
     } catch (err) {
       setErrors([{ filename: "Upload", error: err instanceof Error ? err.message : "Preview failed" }]);
+      if (files.length === 1 && files[0].name.toLowerCase().endsWith(".csv")) {
+        setUseCustomCsv(true);
+      }
     } finally {
       setBusy(false);
     }
@@ -123,6 +178,8 @@ export function ImportView({ onImported }: { onImported: () => void }) {
       setErrors(res.errors || []);
       setSelectedFiles([]);
       setPreviews([]);
+      setLocalCsvHeaders([]);
+      setForcedPreset("auto");
       setAccountTypeOverrides({});
       await loadMeta();
       onImported();
@@ -138,18 +195,32 @@ export function ImportView({ onImported }: { onImported: () => void }) {
     }
   }
 
-  function handleFilesChosen(fileList: FileList | null) {
+  async function handleFilesChosen(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
     const arr = Array.from(fileList);
     setSelectedFiles(arr);
     setSelectedAccountId("");
     setSnapshotDate("");
     setAccountTypeOverrides({});
+    setForcedPreset("auto");
     setUseCustomCsv(false);
-    runPreview(arr, undefined, undefined, {});
+    setLocalCsvHeaders([]);
+    if (arr.length === 1 && arr[0].name.toLowerCase().endsWith(".csv")) {
+      const headers = await extractCsvHeaders(arr[0]);
+      setLocalCsvHeaders(headers);
+    }
+    await runPreview(arr, "auto", undefined, {});
   }
 
-  const singleHeaders: string[] = previews.length === 1 ? previews[0].csv_headers || [] : [];
+  const singleHeaders: string[] =
+    previews.length === 1 && previews[0].csv_headers?.length > 0
+      ? previews[0].csv_headers
+      : selectedFiles.length === 1
+      ? localCsvHeaders
+      : [];
+
+  const showSingleFileControls =
+    selectedFiles.length === 1 && (previews.length === 1 || errors.length > 0);
 
   return (
     <div className="space-y-6">
@@ -250,6 +321,160 @@ export function ImportView({ onImported }: { onImported: () => void }) {
         </div>
       )}
 
+      {/* Single-file target account, parser preset & custom CSV mapper (shown even when auto-detect fails) */}
+      {showSingleFileControls && (
+        <div className="vf-card p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold">
+                Statement Mapping &amp; Parser Options
+              </h3>
+              <p className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
+                {selectedFiles[0].name}
+                {previews.length === 0 ? " — choose a bank preset or map CSV columns below, then click Re-preview." : ""}
+              </p>
+            </div>
+            {previews.length === 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedFiles([]);
+                  setPreviews([]);
+                  setErrors([]);
+                  setLocalCsvHeaders([]);
+                  setForcedPreset("auto");
+                  setUseCustomCsv(false);
+                }}
+                className="vf-btn-secondary text-xs"
+              >
+                Clear File
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-xs font-medium mb-1">Target Account</label>
+              <select
+                className="vf-input w-full text-xs"
+                value={selectedAccountId}
+                onChange={(e) => {
+                  setSelectedAccountId(e.target.value);
+                  runPreview(selectedFiles);
+                }}
+              >
+                <option value="">Auto-match or create new account</option>
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({a.currency})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Snapshot Date (optional)</label>
+              <input
+                type="date"
+                className="vf-input w-full text-xs"
+                value={snapshotDate}
+                onChange={(e) => setSnapshotDate(e.target.value)}
+                title="Override statement date (helpful for historical Fidelity Positions CSVs)"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Bank Parser Preset</label>
+              <select
+                className="vf-input w-full text-xs"
+                value={forcedPreset}
+                onChange={(e) => {
+                  setForcedPreset(e.target.value);
+                  runPreview(selectedFiles, e.target.value);
+                }}
+              >
+                <option value="auto">Auto-detect</option>
+                <option value="chase">Chase (CSV/PDF)</option>
+                <option value="amex">American Express (CSV/XLSX/PDF)</option>
+                <option value="capital_one">Capital One (CSV/PDF)</option>
+                <option value="discover">Discover (CSV/PDF)</option>
+                <option value="marcus">Marcus (CSV/PDF)</option>
+                <option value="wealthfront">Wealthfront (CSV/PDF)</option>
+                <option value="fidelity">Fidelity (Activity/Positions CSV)</option>
+                <option value="idfc_first">IDFC First India (XLSX/CSV/PDF)</option>
+                <option value="ofx_qfx">OFX / QFX</option>
+              </select>
+            </div>
+            {singleHeaders.length > 0 && (
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  onClick={() => setUseCustomCsv((v) => !v)}
+                  className="vf-btn-secondary text-xs w-full"
+                >
+                  <Sliders className="w-3.5 h-3.5" />
+                  {useCustomCsv ? "Hide Custom CSV Mapper" : "Custom CSV Column Mapper"}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {useCustomCsv && singleHeaders.length > 0 && (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 pt-2 border-t" style={{ borderColor: "var(--vf-border)" }}>
+              {[
+                ["date_col", "Date Column"],
+                ["description_col", "Description Column"],
+                ["amount_col", "Amount Column (signed)"],
+                ["debit_col", "Or Debit Column"],
+                ["credit_col", "Or Credit Column"],
+                ["balance_col", "Optional Balance"],
+              ].map(([key, label]) => (
+                <div key={key}>
+                  <label className="block text-[11px] mb-1">{label}</label>
+                  <select
+                    className="vf-input w-full text-xs"
+                    value={(customMap as any)[key]}
+                    onChange={(e) => setCustomMap({ ...customMap, [key]: e.target.value })}
+                  >
+                    <option value="">—</option>
+                    {singleHeaders.map((h) => (
+                      <option key={h} value={h}>
+                        {h}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ))}
+              <div className="flex flex-col justify-end gap-1.5 text-xs">
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={customMap.invert_sign}
+                    onChange={(e) => setCustomMap({ ...customMap, invert_sign: e.target.checked })}
+                  />
+                  Invert amount sign
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={customMap.dayfirst}
+                    onChange={(e) => setCustomMap({ ...customMap, dayfirst: e.target.checked })}
+                  />
+                  DD/MM/YYYY dates
+                </label>
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  onClick={() => runPreview(selectedFiles, "auto", customMap)}
+                  className="vf-btn-primary text-xs w-full"
+                >
+                  Re-preview Mapping
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Preview Panel */}
       {previews.length > 0 && (
         <div className="vf-card p-6 space-y-5">
@@ -265,6 +490,8 @@ export function ImportView({ onImported }: { onImported: () => void }) {
                 onClick={() => {
                   setSelectedFiles([]);
                   setPreviews([]);
+                  setLocalCsvHeaders([]);
+                  setForcedPreset("auto");
                 }}
                 className="vf-btn-secondary text-xs"
               >
@@ -276,132 +503,6 @@ export function ImportView({ onImported }: { onImported: () => void }) {
               </button>
             </div>
           </div>
-
-          {/* Single-file target account & parser override controls */}
-          {previews.length === 1 && (
-            <div className="vf-card-subtle p-4 space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-xs font-medium mb-1">Target Account</label>
-                  <select
-                    className="vf-input w-full text-xs"
-                    value={selectedAccountId}
-                    onChange={(e) => {
-                      setSelectedAccountId(e.target.value);
-                      runPreview(selectedFiles);
-                    }}
-                  >
-                    <option value="">Auto-match or create new account</option>
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name} ({a.currency})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">Snapshot Date (optional)</label>
-                  <input
-                    type="date"
-                    className="vf-input w-full text-xs"
-                    value={snapshotDate}
-                    onChange={(e) => setSnapshotDate(e.target.value)}
-                    title="Override statement date (helpful for historical Fidelity Positions CSVs)"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">Bank Parser Preset</label>
-                  <select
-                    className="vf-input w-full text-xs"
-                    value={forcedPreset}
-                    onChange={(e) => {
-                      setForcedPreset(e.target.value);
-                      runPreview(selectedFiles, e.target.value);
-                    }}
-                  >
-                    <option value="auto">Auto-detect</option>
-                    <option value="chase">Chase (CSV)</option>
-                    <option value="amex">American Express (CSV/XLSX)</option>
-                    <option value="capital_one">Capital One (CSV)</option>
-                    <option value="discover">Discover (CSV)</option>
-                    <option value="marcus">Marcus (CSV/PDF)</option>
-                    <option value="wealthfront">Wealthfront (CSV/PDF)</option>
-                    <option value="fidelity">Fidelity (Activity/Positions CSV)</option>
-                    <option value="idfc_first">IDFC First India (XLSX/CSV/PDF)</option>
-                    <option value="ofx_qfx">OFX / QFX</option>
-                  </select>
-                </div>
-                {singleHeaders.length > 0 && (
-                  <div className="flex items-end">
-                    <button
-                      type="button"
-                      onClick={() => setUseCustomCsv((v) => !v)}
-                      className="vf-btn-secondary text-xs w-full"
-                    >
-                      <Sliders className="w-3.5 h-3.5" />
-                      {useCustomCsv ? "Hide Custom CSV Mapper" : "Custom CSV Column Mapper"}
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {useCustomCsv && singleHeaders.length > 0 && (
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 pt-2 border-t" style={{ borderColor: "var(--vf-border)" }}>
-                  {[
-                    ["date_col", "Date Column"],
-                    ["description_col", "Description Column"],
-                    ["amount_col", "Amount Column (signed)"],
-                    ["debit_col", "Or Debit Column"],
-                    ["credit_col", "Or Credit Column"],
-                    ["balance_col", "Optional Balance"],
-                  ].map(([key, label]) => (
-                    <div key={key}>
-                      <label className="block text-[11px] mb-1">{label}</label>
-                      <select
-                        className="vf-input w-full text-xs"
-                        value={(customMap as any)[key]}
-                        onChange={(e) => setCustomMap({ ...customMap, [key]: e.target.value })}
-                      >
-                        <option value="">—</option>
-                        {singleHeaders.map((h) => (
-                          <option key={h} value={h}>
-                            {h}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ))}
-                  <div className="flex flex-col justify-end gap-1.5 text-xs">
-                    <label className="flex items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={customMap.invert_sign}
-                        onChange={(e) => setCustomMap({ ...customMap, invert_sign: e.target.checked })}
-                      />
-                      Invert amount sign
-                    </label>
-                    <label className="flex items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={customMap.dayfirst}
-                        onChange={(e) => setCustomMap({ ...customMap, dayfirst: e.target.checked })}
-                      />
-                      DD/MM/YYYY dates
-                    </label>
-                  </div>
-                  <div className="flex items-end">
-                    <button
-                      type="button"
-                      onClick={() => runPreview(selectedFiles, "auto", customMap)}
-                      className="vf-btn-primary text-xs w-full"
-                    >
-                      Re-preview Mapping
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
 
           {/* Individual File Previews */}
           {previews.map((p) => {
