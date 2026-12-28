@@ -49,6 +49,7 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
     current_balance: "0.00",
     currency: "USD",
   });
+  const [customInstName, setCustomInstName] = useState("");
 
   async function load() {
     const [accts, insts, netWorth] = await Promise.all([
@@ -73,9 +74,39 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
     setActionError(null);
     setActionSuccess(null);
     try {
-      await api.createAccount(newAcc, displayCurrency);
+      let targetInstId = newAcc.institution_id;
+      if (targetInstId === "__custom__") {
+        const trimmed = customInstName.trim();
+        if (!trimmed) {
+          setActionError("Please enter a custom institution name.");
+          return;
+        }
+        const existing = institutions.find(
+          (i) => i.name.trim().toLowerCase() === trimmed.toLowerCase()
+        );
+        if (existing) {
+          targetInstId = existing.id;
+        } else {
+          const createdInst = await api.createInstitution({
+            name: trimmed,
+            parser_preset: "custom",
+            default_currency: newAcc.currency,
+            country: newAcc.currency === "INR" ? "IN" : "US",
+            logo_color: "#475569",
+          });
+          targetInstId = createdInst.id;
+        }
+      }
+      await api.createAccount({ ...newAcc, institution_id: targetInstId }, displayCurrency);
       setShowAdd(false);
-      setNewAcc((prev) => ({ ...prev, name: "", mask_last4: "", current_balance: "0.00" }));
+      setCustomInstName("");
+      setNewAcc((prev) => ({
+        ...prev,
+        institution_id: targetInstId,
+        name: "",
+        mask_last4: "",
+        current_balance: "0.00",
+      }));
       load();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Failed to create account.");
@@ -396,12 +427,17 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
                   className="vf-input w-full"
                   value={newAcc.institution_id}
                   onChange={(e) => {
-                    const inst = institutions.find((i) => i.id === e.target.value);
-                    setNewAcc({
-                      ...newAcc,
-                      institution_id: e.target.value,
-                      currency: inst?.default_currency || "USD",
-                    });
+                    const val = e.target.value;
+                    if (val === "__custom__") {
+                      setNewAcc({ ...newAcc, institution_id: val });
+                    } else {
+                      const inst = institutions.find((i) => i.id === val);
+                      setNewAcc({
+                        ...newAcc,
+                        institution_id: val,
+                        currency: inst?.default_currency || "USD",
+                      });
+                    }
                   }}
                 >
                   {institutions.map((inst) => (
@@ -409,8 +445,21 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
                       {inst.name} ({inst.default_currency})
                     </option>
                   ))}
+                  <option value="__custom__">+ Custom / Other Institution</option>
                 </select>
               </div>
+              {newAcc.institution_id === "__custom__" && (
+                <div>
+                  <label className="block text-xs font-medium mb-1">Custom Institution Name</label>
+                  <input
+                    className="vf-input w-full"
+                    placeholder="e.g. HDFC Bank, Citi, Robinhood, Manual"
+                    value={customInstName}
+                    onChange={(e) => setCustomInstName(e.target.value)}
+                    required
+                  />
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-medium mb-1">Account Name</label>
                 <input
