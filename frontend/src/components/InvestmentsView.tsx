@@ -33,6 +33,7 @@ const RANGE_OPTIONS = [
   { label: "3M", months: 3 },
   { label: "6M", months: 6 },
   { label: "12M", months: 12 },
+  { label: "YTD", months: new Date().getMonth() + 1 },
   { label: "ALL", months: 0 },
 ];
 
@@ -52,6 +53,7 @@ export function InvestmentsView({
   regionFilter,
 }: InvestmentsViewProps) {
   const [months, setMonths] = useState(6);
+  const [rangeLabel, setRangeLabel] = useState("6M");
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
   const [data, setData] = useState<any>(null);
   const [institutions, setInstitutions] = useState<any[]>([]);
@@ -210,11 +212,14 @@ export function InvestmentsView({
             {RANGE_OPTIONS.map((opt) => (
               <button
                 key={opt.label}
-                onClick={() => setMonths(opt.months)}
+                onClick={() => {
+                  setRangeLabel(opt.label);
+                  setMonths(opt.months);
+                }}
                 className="px-3 py-1.5 rounded-md font-medium transition cursor-pointer"
                 style={{
-                  backgroundColor: months === opt.months ? "var(--vf-surface)" : "transparent",
-                  color: months === opt.months ? "var(--vf-ink)" : "var(--vf-ink-muted)",
+                  backgroundColor: rangeLabel === opt.label ? "var(--vf-surface)" : "transparent",
+                  color: rangeLabel === opt.label ? "var(--vf-ink)" : "var(--vf-ink-muted)",
                 }}
               >
                 {opt.label}
@@ -264,7 +269,7 @@ export function InvestmentsView({
 
         <div className="vf-card p-5">
           <div className="text-xs font-medium uppercase tracking-wider mb-2 flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
-            <span>Period Growth ({months === 0 ? "ALL" : `${months}M`})</span>
+            <span>Period Growth ({rangeLabel})</span>
             <InfoTooltip text="How much your investment value changed over this time window, including both contributions and market moves." />
           </div>
           <div

@@ -24,6 +24,7 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
   const [institutions, setInstitutions] = useState<any[]>([]);
   const [nw, setNw] = useState<any>(null);
   const [months, setMonths] = useState(6);
+  const [rangeLabel, setRangeLabel] = useState("6M");
   const [showAdd, setShowAdd] = useState(false);
   const [editingAcc, setEditingAcc] = useState<{
     id: string;
@@ -212,13 +213,22 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
             </div>
 
             <div className="flex items-center gap-2">
-              {[3, 6, 12, 24].map((m) => (
+              {[
+                { label: "3M", months: 3 },
+                { label: "6M", months: 6 },
+                { label: "12M", months: 12 },
+                { label: "YTD", months: new Date().getMonth() + 1 },
+                { label: "24M", months: 24 },
+              ].map((opt) => (
                 <button
-                  key={m}
-                  onClick={() => setMonths(m)}
-                  className={months === m ? "vf-btn-primary text-xs py-1.5 px-3" : "vf-btn-secondary text-xs py-1.5 px-3"}
+                  key={opt.label}
+                  onClick={() => {
+                    setRangeLabel(opt.label);
+                    setMonths(opt.months);
+                  }}
+                  className={rangeLabel === opt.label ? "vf-btn-primary text-xs py-1.5 px-3" : "vf-btn-secondary text-xs py-1.5 px-3"}
                 >
-                  {m}M
+                  {opt.label}
                 </button>
               ))}
               <button onClick={() => setShowAdd(true)} className="vf-btn-primary text-xs py-1.5 px-3 ml-2">

@@ -22,8 +22,16 @@ interface CashFlowViewProps {
 
 export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProps) {
   const [months, setMonths] = useState(6);
+  const [rangeLabel, setRangeLabel] = useState("6M");
   const [targetMonth, setTargetMonth] = useState<string | undefined>(undefined);
   const [data, setData] = useState<any>(null);
+
+  const rangeOptions = [
+    { label: "3M", months: 3 },
+    { label: "6M", months: 6 },
+    { label: "12M", months: 12 },
+    { label: "YTD", months: new Date().getMonth() + 1 },
+  ];
 
   useEffect(() => {
     api.getCashFlow(displayCurrency, regionFilter, months, targetMonth).then(setData);
@@ -49,13 +57,16 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
             </p>
           </div>
           <div className="flex items-center gap-2">
-            {[6, 12].map((m) => (
+            {rangeOptions.map((opt) => (
               <button
-                key={m}
-                onClick={() => setMonths(m)}
-                className={months === m ? "vf-btn-primary text-xs py-1.5 px-3" : "vf-btn-secondary text-xs py-1.5 px-3"}
+                key={opt.label}
+                onClick={() => {
+                  setRangeLabel(opt.label);
+                  setMonths(opt.months);
+                }}
+                className={rangeLabel === opt.label ? "vf-btn-primary text-xs py-1.5 px-3" : "vf-btn-secondary text-xs py-1.5 px-3"}
               >
-                Last {m} Months
+                {opt.label === "YTD" ? "YTD" : `${opt.label}`}
               </button>
             ))}
           </div>
