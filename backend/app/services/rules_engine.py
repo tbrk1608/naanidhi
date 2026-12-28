@@ -129,6 +129,7 @@ def apply_fallback_category_hints(db: Session, tx: Transaction, bank_category: s
     haystack = f"{tx.merchant_name} {tx.raw_description} {bank_category or ''}".lower()
 
     keyword_map = [
+        (("you bought", "you sold", "reinvestment", "purchase into core", "redemption from core", "exchange in", "exchange out"), "Internal Trade"),
         (("payroll", "direct dep", "salary"), "Salary & Payroll"),
         (("interest", "dividend"), "Interest & Dividends"),
         (("rent", "apartments", "mortgage", "avalon"), "Rent & Housing"),

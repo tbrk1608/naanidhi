@@ -308,7 +308,9 @@ class FidelityParser(BaseStatementParser):
 
             suggested = None
             low = raw_desc.lower()
-            if "dividend" in low or "interest" in low:
+            if any(k in low for k in ("you bought", "you sold", "reinvestment", "purchase into core", "redemption from core", "exchange in", "exchange out")):
+                suggested = "Internal Trade"
+            elif "dividend" in low or "interest" in low:
                 suggested = "Interest & Dividends"
             elif any(k in low for k in ("electronic funds transfer", "direct deposit", "contribution", "funds received")):
                 suggested = "Investments & Contributions"

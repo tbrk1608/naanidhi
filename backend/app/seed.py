@@ -43,6 +43,7 @@ DEFAULT_CATEGORIES: list[tuple[str, str, str, str, bool, int]] = [
     ("Transfer", "Credit Card Payment", "credit-card", "#64748B", True, 170),
     ("Transfer", "Internal Transfer", "arrow-left-right", "#64748B", True, 180),
     ("Transfer", "US to India Remittance", "send", "#475569", True, 190),
+    ("Transfer", "Internal Trade", "repeat", "#64748B", False, 195),
 ]
 
 DEFAULT_INSTITUTIONS: list[tuple[str, str, str, str, str]] = [
