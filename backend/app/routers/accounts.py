@@ -8,9 +8,18 @@ from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
-from app.models import Account, BalanceSnapshot, Institution, Transaction
+from app.models import (
+    Account,
+    BalanceSnapshot,
+    ImportBatch,
+    Institution,
+    InvestmentHolding,
+    RecurringSeries,
+    Rule,
+    Transaction,
+)
 from app.routers.auth import require_unlocked
-from app.schemas import AccountCreate, AccountOut, AccountUpdate, BalanceSnapshotCreate
+from app.schemas import AccountCreate, AccountMergeRequest, AccountOut, AccountUpdate, BalanceSnapshotCreate
 from app.services.analytics import compute_net_worth
 from app.services.fx import FxConverter
 
@@ -223,6 +232,134 @@ def list_account_snapshots(account_id: uuid.UUID, db: Session = Depends(get_db))
         }
         for r in rows
     ]
+
+
+@router.post("/{account_id}/merge")
+def merge_account(
+    account_id: uuid.UUID,
+    payload: AccountMergeRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    source = db.get(Account, account_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Source account not found.")
+    if payload.target_account_id == account_id:
+        raise HTTPException(status_code=400, detail="Cannot merge an account into itself.")
+    target = db.get(Account, payload.target_account_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="Target account not found.")
+
+    source_name = source.name
+    target_name = target.name
+    source_id_str = str(source.id)
+    target_id_str = str(target.id)
+
+    # 1. Move transactions from source -> target
+    tx_count = int(
+        db.scalar(select(func.count(Transaction.id)).where(Transaction.account_id == source.id)) or 0
+    )
+    if tx_count:
+        db.execute(
+            update(Transaction)
+            .where(Transaction.account_id == source.id)
+            .values(account_id=target.id)
+        )
+
+    # 2. Move investment holdings (keep target's row on exact (snapshot_date, symbol) conflicts)
+    target_holding_keys = set(
+        db.execute(
+            select(InvestmentHolding.snapshot_date, InvestmentHolding.symbol).where(
+                InvestmentHolding.account_id == target.id
+            )
+        ).all()
+    )
+    source_holdings = list(
+        db.scalars(select(InvestmentHolding).where(InvestmentHolding.account_id == source.id)).all()
+    )
+    holdings_moved = 0
+    for h in source_holdings:
+        if (h.snapshot_date, h.symbol) in target_holding_keys:
+            db.delete(h)
+        else:
+            h.account_id = target.id
+            holdings_moved += 1
+
+    # 3. Move balance snapshots (keep target's row on same snapshot_date conflicts)
+    target_snap_dates = set(
+        db.scalars(
+            select(BalanceSnapshot.snapshot_date).where(BalanceSnapshot.account_id == target.id)
+        ).all()
+    )
+    source_snaps = list(
+        db.scalars(select(BalanceSnapshot).where(BalanceSnapshot.account_id == source.id)).all()
+    )
+    snapshots_moved = 0
+    for s in source_snaps:
+        if s.snapshot_date in target_snap_dates:
+            db.delete(s)
+        else:
+            s.account_id = target.id
+            snapshots_moved += 1
+
+    # 4. Reassign import batches & recurring series
+    batches_moved = int(
+        db.scalar(select(func.count(ImportBatch.id)).where(ImportBatch.account_id == source.id)) or 0
+    )
+    if batches_moved:
+        db.execute(
+            update(ImportBatch)
+            .where(ImportBatch.account_id == source.id)
+            .values(account_id=target.id)
+        )
+    db.execute(
+        update(RecurringSeries)
+        .where(RecurringSeries.account_id == source.id)
+        .values(account_id=target.id)
+    )
+
+    # 5. Update any rules filtering by the merged account_id
+    all_rules = list(db.scalars(select(Rule)).all())
+    for rule in all_rules:
+        if isinstance(rule.conditions, dict) and rule.conditions.get("account_id") == source_id_str:
+            updated_cond = dict(rule.conditions)
+            updated_cond["account_id"] = target_id_str
+            rule.conditions = updated_cond
+
+    # 6. Merge helpful target metadata
+    if not target.mask_last4 and source.mask_last4:
+        target.mask_last4 = source.mask_last4
+    if source.last_imported_at and (
+        not target.last_imported_at or source.last_imported_at > target.last_imported_at
+    ):
+        target.last_imported_at = source.last_imported_at
+
+    # Flush moves/deletes before deleting source account and recalculating balance
+    db.flush()
+
+    latest_snap = db.scalar(
+        select(BalanceSnapshot)
+        .where(BalanceSnapshot.account_id == target.id)
+        .order_by(BalanceSnapshot.snapshot_date.desc())
+    )
+    if latest_snap:
+        target.current_balance = latest_snap.balance
+
+    db.delete(source)
+    db.commit()
+
+    from app.services.recurring import detect_recurring_series
+
+    detect_recurring_series(db)
+    return {
+        "merged": True,
+        "source_name": source_name,
+        "target_id": target_id_str,
+        "target_name": target_name,
+        "transactions_moved": tx_count,
+        "holdings_moved": holdings_moved,
+        "snapshots_moved": snapshots_moved,
+        "batches_moved": batches_moved,
+    }
 
 
 @router.delete("/{account_id}")

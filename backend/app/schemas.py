@@ -92,6 +92,10 @@ class BalanceSnapshotCreate(BaseModel):
     source: str = "manual"
 
 
+class AccountMergeRequest(BaseModel):
+    target_account_id: uuid.UUID
+
+
 class AccountOut(ORMBase):
     id: uuid.UUID
     institution_id: uuid.UUID

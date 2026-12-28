@@ -115,6 +115,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ snapshot_date, balance, source: "manual" }),
     }),
+  mergeAccount: (sourceId: string, targetAccountId: string) =>
+    request<any>(`/api/accounts/${sourceId}/merge`, {
+      method: "POST",
+      body: JSON.stringify({ target_account_id: targetAccountId }),
+    }),
   deleteAccount: (id: string) => request<any>(`/api/accounts/${id}`, { method: "DELETE" }),
 
   // Categories

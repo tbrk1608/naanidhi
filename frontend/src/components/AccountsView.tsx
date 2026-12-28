@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Building2, CreditCard, Landmark, Pencil, Plus, Trash2, TrendingUp } from "lucide-react";
+import { Building2, CreditCard, Landmark, Merge, Pencil, Plus, Trash2, TrendingUp } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
 import { InfoTooltip } from "@/components/InfoTooltip";
@@ -34,8 +34,11 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
     current_balance: string;
     include_in_net_worth: boolean;
   } | null>(null);
+  const [mergeSource, setMergeSource] = useState<any | null>(null);
+  const [mergeTargetId, setMergeTargetId] = useState<string>("");
   const [confirmDelete, setConfirmDelete] = useState<{ id: string; name: string; txCount: number } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
   const [newAcc, setNewAcc] = useState({
     institution_id: "",
@@ -67,6 +70,7 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
   async function handleCreateAccount(e: React.FormEvent) {
     e.preventDefault();
     setActionError(null);
+    setActionSuccess(null);
     try {
       await api.createAccount(newAcc, displayCurrency);
       setShowAdd(false);
@@ -79,6 +83,7 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
 
   function startEditAccount(acc: any) {
     setActionError(null);
+    setActionSuccess(null);
     setEditingAcc({
       id: acc.id,
       name: acc.name || "",
@@ -94,6 +99,7 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
     e.preventDefault();
     if (!editingAcc) return;
     setActionError(null);
+    setActionSuccess(null);
     try {
       await api.updateAccount(
         editingAcc.id,
@@ -114,9 +120,39 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
     }
   }
 
+  function startMergeAccount(acc: any) {
+    setActionError(null);
+    setActionSuccess(null);
+    setMergeSource(acc);
+    const candidates = accounts.filter((a) => a.id !== acc.id);
+    const sameInst = candidates.find((a) => a.institution_id === acc.institution_id);
+    const sameType = candidates.find((a) => a.type === acc.type);
+    setMergeTargetId((sameInst || sameType || candidates[0])?.id || "");
+  }
+
+  async function handleMergeAccount(e: React.FormEvent) {
+    e.preventDefault();
+    if (!mergeSource || !mergeTargetId) return;
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const res = await api.mergeAccount(mergeSource.id, mergeTargetId);
+      setMergeSource(null);
+      setMergeTargetId("");
+      setActionSuccess(
+        `Merged "${res.source_name}" into "${res.target_name}" (${res.transactions_moved} txns, ${res.holdings_moved} holdings, ${res.snapshots_moved} snapshots moved).`
+      );
+      load();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to merge accounts.");
+      setMergeSource(null);
+    }
+  }
+
   async function handleDeleteAccount() {
     if (!confirmDelete) return;
     setActionError(null);
+    setActionSuccess(null);
     try {
       await api.deleteAccount(confirmDelete.id);
       setConfirmDelete(null);
@@ -129,6 +165,17 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
 
   return (
     <div className="space-y-6">
+      {actionSuccess && (
+        <div
+          className="vf-card p-3.5 text-xs flex items-center justify-between gap-3"
+          style={{ backgroundColor: "var(--vf-positive-soft)", color: "var(--vf-positive)" }}
+        >
+          <span>{actionSuccess}</span>
+          <button onClick={() => setActionSuccess(null)} className="font-semibold cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
       {actionError && (
         <div
           className="vf-card p-3.5 text-xs flex items-center justify-between gap-3"
@@ -288,6 +335,15 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
                           </div>
                         )}
                       </div>
+                      {accounts.length >= 2 && (
+                        <button
+                          title="Merge into another account"
+                          onClick={() => startMergeAccount(acc)}
+                          className="vf-btn-secondary p-1.5"
+                        >
+                          <Merge className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         title="Edit account"
                         onClick={() => startEditAccount(acc)}
@@ -500,6 +556,69 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
                 </button>
                 <button type="submit" className="vf-btn-primary">
                   Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Merge Accounts Modal */}
+      {mergeSource && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+          <div className="vf-card w-full max-w-md p-6">
+            <h3 className="text-base font-semibold mb-1">Merge Account</h3>
+            <p className="text-xs mb-4" style={{ color: "var(--vf-ink-muted)" }}>
+              Move all transactions, holdings, balance snapshots, import history, recurring bills, and rules from{" "}
+              <strong>{mergeSource.name}</strong> into the account you select below, then remove{" "}
+              <strong>{mergeSource.name}</strong>.
+            </p>
+            <form onSubmit={handleMergeAccount} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium mb-1">Keep Account (Merge Into)</label>
+                <select
+                  className="vf-input w-full text-xs"
+                  value={mergeTargetId}
+                  onChange={(e) => setMergeTargetId(e.target.value)}
+                  required
+                >
+                  {accounts
+                    .filter((a) => a.id !== mergeSource.id)
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} ({a.institution_name} · {a.currency} · {a.transaction_count} txns)
+                      </option>
+                    ))}
+                </select>
+              </div>
+              {(() => {
+                const target = accounts.find((a) => a.id === mergeTargetId);
+                if (target && target.currency !== mergeSource.currency) {
+                  return (
+                    <div
+                      className="text-xs px-3 py-2 rounded-lg"
+                      style={{ backgroundColor: "rgba(217, 119, 6, 0.12)", color: "#b45309" }}
+                    >
+                      Warning: these accounts have different currencies ({mergeSource.currency} vs{" "}
+                      {target.currency}). Make sure both currencies are correct before merging.
+                    </div>
+                  );
+                }
+                return null;
+              })()}
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMergeSource(null);
+                    setMergeTargetId("");
+                  }}
+                  className="vf-btn-secondary"
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="vf-btn-primary">
+                  <Merge className="w-3.5 h-3.5" /> Merge Accounts
                 </button>
               </div>
             </form>
