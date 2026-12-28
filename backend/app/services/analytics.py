@@ -769,7 +769,12 @@ def compute_investments_overview(
 
     net_contributions = net_contributions.quantize(Decimal("0.01"))
     dividends_interest = dividends_interest.quantize(Decimal("0.01"))
-    market_growth = (period_change - net_contributions).quantize(Decimal("0.01"))
+    has_growth_history = len(history) >= 2
+    market_growth = (
+        (period_change - net_contributions).quantize(Decimal("0.01"))
+        if has_growth_history
+        else Decimal("0.00")
+    )
 
     # Per-account period change & holdings count
     all_holdings_rows = (
@@ -942,6 +947,7 @@ def compute_investments_overview(
         "period_change_pct": period_change_pct,
         "net_contributions": float(net_contributions),
         "market_growth": float(market_growth),
+        "has_growth_history": has_growth_history,
         "dividends_interest": float(dividends_interest),
         "has_cost_basis": has_cost_basis,
         "total_cost_basis": float(total_cost_basis.quantize(Decimal("0.01"))) if has_cost_basis else None,

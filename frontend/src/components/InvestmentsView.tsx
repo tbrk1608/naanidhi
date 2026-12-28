@@ -290,9 +290,15 @@ export function InvestmentsView({
               {data.period_change_pct > 0 ? "+" : ""}
               {data.period_change_pct}%
             </span>
-            <span style={{ color: mktPos ? "var(--vf-ink-secondary)" : "var(--vf-negative)" }}>
-              Est. market: {formatMoney(data.market_growth, displayCurrency, { signed: true })}
-            </span>
+            {data.has_growth_history === false ? (
+              <span style={{ color: "var(--vf-ink-muted)" }}>
+                Est. market: — (needs 2+ snapshots)
+              </span>
+            ) : (
+              <span style={{ color: mktPos ? "var(--vf-ink-secondary)" : "var(--vf-negative)" }}>
+                Est. market: {formatMoney(data.market_growth, displayCurrency, { signed: true })}
+              </span>
+            )}
           </div>
         </div>
 
