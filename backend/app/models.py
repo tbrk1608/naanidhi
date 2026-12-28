@@ -203,6 +203,9 @@ class Category(Base):
     __tablename__ = "categories"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("categories.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     group_name: Mapped[str] = mapped_column(
         String(40), nullable=False
     )  # Income|Fixed|Flexible|Savings|Transfer

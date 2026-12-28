@@ -117,13 +117,26 @@ class AccountOut(ORMBase):
 class CategoryCreate(BaseModel):
     group_name: str
     name: str = Field(min_length=1, max_length=80)
+    parent_id: uuid.UUID | None = None
     icon: str = "tag"
     color: str = "#475569"
     sort_order: int = 100
 
 
+class CategoryUpdate(BaseModel):
+    group_name: str | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    parent_id: uuid.UUID | None = None
+    clear_parent: bool = False
+    icon: str | None = None
+    color: str | None = None
+    sort_order: int | None = None
+
+
 class CategoryOut(ORMBase):
     id: uuid.UUID
+    parent_id: uuid.UUID | None = None
+    parent_name: str | None = None
     group_name: str
     name: str
     icon: str

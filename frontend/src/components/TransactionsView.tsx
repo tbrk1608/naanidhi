@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { ArrowLeftRight, Plus, Search, Split, Trash2 } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
-import { formatMoney, formatShortDate } from "@/lib/format";
+import { formatCategoryLabel, formatMoney, formatShortDate } from "@/lib/format";
 
 interface TransactionsViewProps {
   displayCurrency: DisplayCurrency;
@@ -193,7 +193,7 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
             <option value="">All Categories</option>
             {categories.map((c) => (
               <option key={c.id} value={c.id}>
-                {c.group_name}: {c.name}
+                {formatCategoryLabel(c, { includeGroup: true })}
               </option>
             ))}
           </select>
@@ -236,7 +236,7 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                 <option value="">Assign category...</option>
                 {categories.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name}
+                    {formatCategoryLabel(c)}
                   </option>
                 ))}
               </select>
@@ -329,7 +329,7 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                     <option value="">Uncategorized</option>
                     {categories.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name}
+                        {formatCategoryLabel(c)}
                       </option>
                     ))}
                   </select>
@@ -432,7 +432,7 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                     <option value="">Select category</option>
                     {categories.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name}
+                        {formatCategoryLabel(c)}
                       </option>
                     ))}
                   </select>
@@ -544,7 +544,7 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                   <option value="">Auto-categorize via rules</option>
                   {categories.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name}
+                      {formatCategoryLabel(c)}
                     </option>
                   ))}
                 </select>

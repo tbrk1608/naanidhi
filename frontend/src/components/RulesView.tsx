@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { Eye, Play, Plus, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
-import { formatMoney, formatShortDate } from "@/lib/format";
+import { formatCategoryLabel, formatMoney, formatShortDate } from "@/lib/format";
 
 export function RulesView() {
   const [rules, setRules] = useState<any[]>([]);
@@ -190,7 +190,7 @@ export function RulesView() {
               <option value="">Leave unchanged</option>
               {categories.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.group_name}: {c.name}
+                  {formatCategoryLabel(c, { includeGroup: true })}
                 </option>
               ))}
             </select>

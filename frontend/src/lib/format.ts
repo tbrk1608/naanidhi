@@ -73,3 +73,12 @@ export function shiftMonthKey(ym: string, delta: number): string {
   }
   return `${y}-${String(m).padStart(2, "0")}`;
 }
+
+export function formatCategoryLabel(
+  cat: { name: string; group_name?: string; parent_name?: string | null },
+  options?: { includeGroup?: boolean }
+): string {
+  const base = cat.parent_name ? `${cat.parent_name} › ${cat.name}` : cat.name;
+  return options?.includeGroup && cat.group_name ? `${cat.group_name}: ${base}` : base;
+}
+

@@ -121,6 +121,10 @@ export const api = {
   listCategories: () => request<any[]>("/api/categories"),
   createCategory: (body: any) =>
     request<any>("/api/categories", { method: "POST", body: JSON.stringify(body) }),
+  updateCategory: (id: string, body: any) =>
+    request<any>(`/api/categories/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteCategory: (id: string) =>
+    request<any>(`/api/categories/${id}`, { method: "DELETE" }),
 
   // Transactions
   listTransactions: (params: Record<string, string | number | boolean | undefined>) => {

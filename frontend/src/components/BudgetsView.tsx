@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
-import { currentMonthKey, formatMoney, formatMonthLabel, shiftMonthKey } from "@/lib/format";
+import { currentMonthKey, formatCategoryLabel, formatMoney, formatMonthLabel, shiftMonthKey } from "@/lib/format";
 
 interface BudgetsViewProps {
   displayCurrency: DisplayCurrency;
@@ -109,7 +109,7 @@ export function BudgetsView({ displayCurrency, regionFilter }: BudgetsViewProps)
           >
             {categories.map((c) => (
               <option key={c.id} value={c.id}>
-                {c.group_name}: {c.name}
+                {formatCategoryLabel(c, { includeGroup: true })}
               </option>
             ))}
           </select>
