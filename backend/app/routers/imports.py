@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
@@ -117,6 +118,15 @@ def scan_watched_folder(db: Session = Depends(get_db)) -> dict[str, Any]:
         "imports_dir": settings.imports_dir,
         "files": list_watched_folder_files(db),
     }
+
+
+@router.get("/watched-folder/file")
+def get_watched_folder_file(filename: str) -> FileResponse:
+    safe_name = Path(filename).name
+    target = Path(settings.imports_dir) / safe_name
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail=f"File '{safe_name}' not found in watched imports folder.")
+    return FileResponse(path=str(target), filename=safe_name)
 
 
 @router.post("/watched-folder/ingest")

@@ -199,6 +199,17 @@ export const api = {
     if (accountId) fd.append("account_id", accountId);
     return request<any>("/api/imports/watched-folder/ingest", { method: "POST", body: fd });
   },
+  fetchWatchedFile: async (filename: string): Promise<File> => {
+    const resp = await fetch(
+      `/api/imports/watched-folder/file?filename=${encodeURIComponent(filename)}`,
+      { credentials: "include" }
+    );
+    if (!resp.ok) {
+      throw new Error(`Unable to load '${filename}' for mapping (${resp.status}).`);
+    }
+    const blob = await resp.blob();
+    return new File([blob], filename, { type: blob.type || "text/csv" });
+  },
   ingestAllWatchedFiles: () =>
     request<{ imported: any[]; skipped: number; errors: any[] }>(
       "/api/imports/watched-folder/ingest-all",

@@ -730,6 +730,26 @@ export function ImportView({ onImported }: { onImported: () => void }) {
                             error: err instanceof Error ? err.message : `Failed to import ${f.filename}.`,
                           },
                         ]);
+                        try {
+                          const watchedFile = await api.fetchWatchedFile(f.filename);
+                          setSelectedFiles([watchedFile]);
+                          setPreviews([]);
+                          setSelectedAccountId("");
+                          setSnapshotDate("");
+                          setAccountTypeOverrides({});
+                          setForcedPreset("auto");
+                          if (f.filename.toLowerCase().endsWith(".csv")) {
+                            const headers = await extractCsvHeaders(watchedFile);
+                            setLocalCsvHeaders(headers);
+                            setUseCustomCsv(true);
+                          } else {
+                            setLocalCsvHeaders([]);
+                            setUseCustomCsv(false);
+                          }
+                          window.scrollTo({ top: 0, behavior: "smooth" });
+                        } catch {
+                          // keep original import error visible
+                        }
                       } finally {
                         setBusy(false);
                       }
