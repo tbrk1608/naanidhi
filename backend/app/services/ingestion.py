@@ -613,17 +613,36 @@ def commit_statement(
 
 
 def rollback_import_batch(db: Session, batch_id: uuid.UUID) -> dict[str, Any]:
+    from sqlalchemy import func
+
     batch = db.get(ImportBatch, batch_id)
     if not batch:
         raise ValueError("Import batch not found.")
     if batch.status == "rolled_back":
-        return {"batch_id": str(batch.id), "deleted_transactions": 0, "deleted_holdings": 0, "status": "rolled_back"}
+        return {
+            "batch_id": str(batch.id),
+            "deleted_transactions": 0,
+            "deleted_holdings": 0,
+            "deleted_snapshots": 0,
+            "deleted_accounts": 0,
+            "status": "rolled_back",
+        }
 
     txs = list(db.scalars(select(Transaction).where(Transaction.import_batch_id == batch.id)).all())
     holdings = list(
         db.scalars(select(InvestmentHolding).where(InvestmentHolding.import_batch_id == batch.id)).all()
     )
     tx_ids = {t.id for t in txs}
+
+    affected_acct_ids: set[uuid.UUID] = set()
+    if batch.account_id:
+        affected_acct_ids.add(batch.account_id)
+    for t in txs:
+        affected_acct_ids.add(t.account_id)
+    holding_dates_by_acct: dict[uuid.UUID, set[date]] = defaultdict(set)
+    for h in holdings:
+        affected_acct_ids.add(h.account_id)
+        holding_dates_by_acct[h.account_id].add(h.snapshot_date)
 
     # Unlink transfer partners outside this batch
     if tx_ids:
@@ -641,6 +660,124 @@ def rollback_import_batch(db: Session, batch_id: uuid.UUID) -> dict[str, Any]:
         db.delete(h)
 
     batch.status = "rolled_back"
+    db.flush()
+
+    deleted_snapshots = 0
+    deleted_accounts = 0
+
+    for aid in list(affected_acct_ids):
+        acc = db.get(Account, aid)
+        if not acc:
+            continue
+
+        # Remove statement BalanceSnapshots created by this rolled-back batch's holdings
+        for snap_dt in holding_dates_by_acct.get(aid, set()):
+            rem_h_on_date = int(
+                db.scalar(
+                    select(func.count(InvestmentHolding.id)).where(
+                        and_(
+                            InvestmentHolding.account_id == aid,
+                            InvestmentHolding.snapshot_date == snap_dt,
+                        )
+                    )
+                )
+                or 0
+            )
+            if rem_h_on_date == 0:
+                snaps = list(
+                    db.scalars(
+                        select(BalanceSnapshot).where(
+                            and_(
+                                BalanceSnapshot.account_id == aid,
+                                BalanceSnapshot.snapshot_date == snap_dt,
+                                BalanceSnapshot.source == "statement",
+                            )
+                        )
+                    ).all()
+                )
+                for s in snaps:
+                    db.delete(s)
+                    deleted_snapshots += 1
+
+        # Remove statement BalanceSnapshot matching this batch's extracted balance (for non-holdings statements)
+        if batch.balance_extracted is not None:
+            target_bal = abs(batch.balance_extracted) if acc.is_liability else batch.balance_extracted
+            matching_snaps = list(
+                db.scalars(
+                    select(BalanceSnapshot).where(
+                        and_(
+                            BalanceSnapshot.account_id == aid,
+                            BalanceSnapshot.source == "statement",
+                            BalanceSnapshot.balance == target_bal,
+                        )
+                    )
+                ).all()
+            )
+            for s in matching_snaps:
+                db.delete(s)
+                deleted_snapshots += 1
+
+        db.flush()
+
+        rem_txs = int(
+            db.scalar(select(func.count(Transaction.id)).where(Transaction.account_id == aid)) or 0
+        )
+        rem_holdings = int(
+            db.scalar(select(func.count(InvestmentHolding.id)).where(InvestmentHolding.account_id == aid)) or 0
+        )
+        rem_batches = int(
+            db.scalar(
+                select(func.count(ImportBatch.id)).where(
+                    and_(ImportBatch.account_id == aid, ImportBatch.status == "committed")
+                )
+            )
+            or 0
+        )
+        has_manual_snap = int(
+            db.scalar(
+                select(func.count(BalanceSnapshot.id)).where(
+                    and_(BalanceSnapshot.account_id == aid, BalanceSnapshot.source == "manual")
+                )
+            )
+            or 0
+        ) > 0
+
+        if rem_txs == 0 and rem_holdings == 0 and rem_batches == 0:
+            # Drop any leftover statement snapshots for this completely rolled-back account
+            leftover_snaps = list(
+                db.scalars(
+                    select(BalanceSnapshot).where(
+                        and_(BalanceSnapshot.account_id == aid, BalanceSnapshot.source == "statement")
+                    )
+                ).all()
+            )
+            for s in leftover_snaps:
+                db.delete(s)
+                deleted_snapshots += 1
+            db.flush()
+
+            if not has_manual_snap:
+                db.delete(acc)
+                deleted_accounts += 1
+                continue
+
+        # Refresh surviving account balance & last_imported_at from remaining data
+        latest_snap = db.scalar(
+            select(BalanceSnapshot)
+            .where(BalanceSnapshot.account_id == aid)
+            .order_by(BalanceSnapshot.snapshot_date.desc())
+            .limit(1)
+        )
+        acc.current_balance = latest_snap.balance if latest_snap else Decimal("0.00")
+
+        latest_batch = db.scalar(
+            select(ImportBatch.imported_at)
+            .where(and_(ImportBatch.account_id == aid, ImportBatch.status == "committed"))
+            .order_by(ImportBatch.imported_at.desc())
+            .limit(1)
+        )
+        acc.last_imported_at = latest_batch
+
     db.commit()
     if txs:
         detect_recurring_series(db)
@@ -648,6 +785,8 @@ def rollback_import_batch(db: Session, batch_id: uuid.UUID) -> dict[str, Any]:
         "batch_id": str(batch.id),
         "deleted_transactions": len(txs),
         "deleted_holdings": len(holdings),
+        "deleted_snapshots": deleted_snapshots,
+        "deleted_accounts": deleted_accounts,
         "status": "rolled_back",
     }
 
