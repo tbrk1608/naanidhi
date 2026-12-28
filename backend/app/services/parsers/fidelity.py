@@ -310,7 +310,7 @@ class FidelityParser(BaseStatementParser):
             low = raw_desc.lower()
             if "dividend" in low or "interest" in low:
                 suggested = "Interest & Dividends"
-            elif any(k in low for k in ("electronic funds transfer", "direct deposit", "contribution", "you bought", "reinvestment")):
+            elif any(k in low for k in ("electronic funds transfer", "direct deposit", "contribution", "funds received")):
                 suggested = "Investments & Contributions"
 
             stmt.transactions.append(

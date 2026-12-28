@@ -712,14 +712,30 @@ def compute_investments_overview(
             .order_by(desc(Transaction.posted_date), desc(Transaction.created_at))
         )
         inv_txs = list(db.scalars(tx_q).all())
+        _internal_trade_tokens = (
+            "you bought",
+            "you sold",
+            "reinvestment",
+            "purchase into core",
+            "redemption from core",
+            "exchange in",
+            "exchange out",
+        )
         for t in inv_txs:
             disp_amt = fx.convert(t.amount, t.currency, display_currency, t.posted_date)
             cat_name = t.category.name.lower() if t.category else ""
             cat_group = t.category.group_name if t.category else ""
-            if t.is_transfer or cat_group == "Savings" or "contribution" in cat_name:
-                net_contributions += disp_amt
-            elif disp_amt > 0 and ("dividend" in cat_name or "interest" in cat_name):
+            desc_low = (t.raw_description or "").lower()
+            is_internal_trade = any(tok in desc_low for tok in _internal_trade_tokens)
+            if disp_amt > 0 and ("dividend" in cat_name or "interest" in cat_name or "dividend" in desc_low or "interest earned" in desc_low):
                 dividends_interest += disp_amt
+            elif not is_internal_trade and (
+                t.is_transfer
+                or cat_group == "Savings"
+                or "contribution" in cat_name
+                or any(k in desc_low for k in ("electronic funds transfer", "direct deposit", "contribution", "funds received"))
+            ):
+                net_contributions += disp_amt
 
     net_contributions = net_contributions.quantize(Decimal("0.01"))
     dividends_interest = dividends_interest.quantize(Decimal("0.01"))
