@@ -102,6 +102,7 @@ def compute_net_worth(
     if effective_start > effective_end:
         effective_start, effective_end = effective_end, effective_start
 
+    # Load snapshots up to effective_end (including prior ones so earlier manual asset dates carry forward)
     snapshots = (
         list(
             db.scalars(
@@ -109,7 +110,6 @@ def compute_net_worth(
                 .where(
                     and_(
                         BalanceSnapshot.account_id.in_(acct_ids),
-                        BalanceSnapshot.snapshot_date >= effective_start,
                         BalanceSnapshot.snapshot_date <= effective_end,
                     )
                 )
@@ -120,20 +120,47 @@ def compute_net_worth(
         else []
     )
 
-    unique_dates = sorted({s.snapshot_date for s in snapshots})
-    if effective_start <= today <= effective_end and (not unique_dates or unique_dates[-1] < today):
-        unique_dates.append(today)
-
     snaps_by_acct: dict[Any, list[BalanceSnapshot]] = defaultdict(list)
     for s in snapshots:
         snaps_by_acct[s.account_id].append(s)
+
+    # Also track accounts that have any snapshots at all (so future-dated assets don't appear early)
+    accts_with_any_snap: set[Any] = set()
+    if acct_ids:
+        accts_with_any_snap = set(
+            db.scalars(select(BalanceSnapshot.account_id).where(BalanceSnapshot.account_id.in_(acct_ids)).distinct()).all()
+        )
+
+    # Recompute today's totals respecting future-dated manual assets whose earliest snapshot is after today
+    total_assets = Decimal("0.00")
+    total_liabilities = Decimal("0.00")
+    breakdown = defaultdict(lambda: Decimal("0.00"))
+    for acc in accounts:
+        acct_snaps = snaps_by_acct.get(acc.id, [])
+        if acc.id in accts_with_any_snap and not any(s.snapshot_date <= today for s in acct_snaps):
+            continue
+        val = fx.convert(acc.current_balance, acc.currency, display_currency)
+        if acc.is_liability:
+            total_liabilities += abs(val)
+            breakdown[acc.type] += abs(val)
+        else:
+            total_assets += val
+            breakdown[acc.type] += val
+    net_worth = (total_assets - total_liabilities).quantize(Decimal("0.01"))
+
+    unique_dates = sorted({s.snapshot_date for s in snapshots if effective_start <= s.snapshot_date <= effective_end})
+    if effective_start <= today <= effective_end and (not unique_dates or unique_dates[-1] < today):
+        unique_dates.append(today)
+    if effective_start <= effective_end and (not unique_dates or unique_dates[0] > effective_start):
+        if any(s.snapshot_date < effective_start for s in snapshots):
+            unique_dates.insert(0, effective_start)
 
     history: list[dict[str, Any]] = []
     for dt in unique_dates:
         assets_d = Decimal("0.00")
         liab_d = Decimal("0.00")
         for acc_id, acc in acct_map.items():
-            # Latest snapshot on or before dt, else current_balance if dt == today
+            # Latest snapshot on or before dt, else current_balance only if dt == today and account has no snapshots at all
             chosen = None
             for s in snaps_by_acct.get(acc_id, []):
                 if s.snapshot_date <= dt:
@@ -141,7 +168,7 @@ def compute_net_worth(
                 else:
                     break
             if chosen is None:
-                if dt == today:
+                if dt == today and acc_id not in accts_with_any_snap:
                     chosen = acc.current_balance
                 else:
                     continue
@@ -723,6 +750,19 @@ def compute_investments_overview(
     acct_ids = [a.id for a in selected_accounts]
     acct_map = {a.id: a for a in selected_accounts}
 
+    manual_asset_ids = [a.id for a in manual_asset_accounts]
+    manual_first_date: dict[Any, date] = {}
+    manual_latest_date: dict[Any, date] = {}
+    if manual_asset_ids:
+        for s in db.scalars(
+            select(BalanceSnapshot)
+            .where(BalanceSnapshot.account_id.in_(manual_asset_ids))
+            .order_by(BalanceSnapshot.snapshot_date.asc())
+        ).all():
+            if s.account_id not in manual_first_date:
+                manual_first_date[s.account_id] = s.snapshot_date
+            manual_latest_date[s.account_id] = s.snapshot_date
+
     manual_assets_total = sum(
         (fx.convert(a.current_balance, a.currency, display_currency) for a in manual_asset_accounts),
         Decimal("0.00"),
@@ -737,6 +777,8 @@ def compute_investments_overview(
             "display_value": float(fx.convert(a.current_balance, a.currency, display_currency).quantize(Decimal("0.01"))),
             "currency": a.currency,
             "include_in_net_worth": a.include_in_net_worth,
+            "effective_date": manual_first_date[a.id].isoformat() if a.id in manual_first_date else None,
+            "latest_snapshot_date": manual_latest_date[a.id].isoformat() if a.id in manual_latest_date else None,
         }
         for a in manual_asset_accounts
     ]

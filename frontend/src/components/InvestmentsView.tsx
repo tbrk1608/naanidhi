@@ -81,12 +81,14 @@ export function InvestmentsView({
     category_label: "Free Cash",
     value: "",
     currency: displayCurrency as string,
+    effective_date: new Date().toISOString().slice(0, 10),
   });
   const [editingAsset, setEditingAsset] = useState<{
     id: string;
     name: string;
     currency: string;
     value: string;
+    effective_date: string;
   } | null>(null);
   const [confirmDeleteAsset, setConfirmDeleteAsset] = useState<{ id: string; name: string } | null>(null);
 
@@ -152,11 +154,18 @@ export function InvestmentsView({
           current_balance: assetForm.value,
           currency: assetForm.currency,
           include_in_net_worth: true,
+          effective_date: assetForm.effective_date || new Date().toISOString().slice(0, 10),
         },
         displayCurrency
       );
       setShowAddAsset(false);
-      setAssetForm({ name: "", category_label: "Free Cash", value: "", currency: displayCurrency });
+      setAssetForm({
+        name: "",
+        category_label: "Free Cash",
+        value: "",
+        currency: displayCurrency,
+        effective_date: new Date().toISOString().slice(0, 10),
+      });
       await load();
     } catch (err) {
       setAssetError(err instanceof Error ? err.message : "Unable to save manual asset.");
@@ -175,7 +184,7 @@ export function InvestmentsView({
       );
       await api.recordSnapshot(
         editingAsset.id,
-        new Date().toISOString().slice(0, 10),
+        editingAsset.effective_date || new Date().toISOString().slice(0, 10),
         editingAsset.value
       );
       setEditingAsset(null);
@@ -514,6 +523,7 @@ export function InvestmentsView({
               <thead>
                 <tr>
                   <th>Asset</th>
+                  <th>Effective Date</th>
                   <th>Currency</th>
                   <th className="text-right">Value</th>
                   <th className="text-right">Actions</th>
@@ -523,6 +533,9 @@ export function InvestmentsView({
                 {manualAssets.map((a: any) => (
                   <tr key={a.id}>
                     <td className="font-medium">{a.name}</td>
+                    <td className="text-xs tabular-nums whitespace-nowrap" style={{ color: "var(--vf-ink-muted)" }}>
+                      {a.effective_date ? formatShortDate(a.effective_date) : "—"}
+                    </td>
                     <td className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
                       {a.currency}
                     </td>
@@ -543,6 +556,7 @@ export function InvestmentsView({
                             name: a.name,
                             currency: a.currency,
                             value: String(a.current_balance),
+                            effective_date: a.latest_snapshot_date || a.effective_date || new Date().toISOString().slice(0, 10),
                           })
                         }
                         className="vf-btn-secondary p-1.5 mr-1"
@@ -825,6 +839,19 @@ export function InvestmentsView({
                   </select>
                 </div>
               </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Effective Date</label>
+                <input
+                  type="date"
+                  className="vf-input w-full text-xs"
+                  value={assetForm.effective_date}
+                  onChange={(e) => setAssetForm({ ...assetForm, effective_date: e.target.value })}
+                  required
+                />
+                <p className="text-[11px] mt-1" style={{ color: "var(--vf-ink-muted)" }}>
+                  Included in Net Worth &amp; historical graphs starting on this date.
+                </p>
+              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setShowAddAsset(false)} className="vf-btn-secondary">
                   Cancel
@@ -844,7 +871,7 @@ export function InvestmentsView({
           <div className="vf-card w-full max-w-sm p-6">
             <h3 className="text-base font-semibold mb-1">Edit Manual Asset</h3>
             <p className="text-xs mb-4" style={{ color: "var(--vf-ink-muted)" }}>
-              Updates asset details and records a valuation snapshot for today.
+              Updates asset details and records a valuation snapshot on the selected date.
             </p>
             <form onSubmit={handleUpdateManualAsset} className="space-y-3.5">
               <div>
@@ -885,6 +912,16 @@ export function InvestmentsView({
                     ))}
                   </select>
                 </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Effective / Valuation Date</label>
+                <input
+                  type="date"
+                  className="vf-input w-full text-xs"
+                  value={editingAsset.effective_date}
+                  onChange={(e) => setEditingAsset({ ...editingAsset, effective_date: e.target.value })}
+                  required
+                />
               </div>
               <div className="flex justify-end gap-2 pt-1">
                 <button type="button" onClick={() => setEditingAsset(null)} className="vf-btn-secondary">

@@ -92,6 +92,7 @@ class AccountCreate(BaseModel):
     current_balance: Decimal = Decimal("0.00")
     currency: str = "USD"
     include_in_net_worth: bool = True
+    effective_date: date | None = None
 
 
 class AccountUpdate(BaseModel):

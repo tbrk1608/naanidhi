@@ -105,13 +105,15 @@ def create_account(
     inst = db.get(Institution, payload.institution_id)
     if not inst:
         raise HTTPException(status_code=404, detail="Institution not found.")
-    acc = Account(**payload.model_dump())
+    data = payload.model_dump()
+    effective_date = data.pop("effective_date", None) or date.today()
+    acc = Account(**data)
     db.add(acc)
     db.flush()
     db.add(
         BalanceSnapshot(
             account_id=acc.id,
-            snapshot_date=date.today(),
+            snapshot_date=effective_date,
             balance=acc.current_balance,
             currency=acc.currency,
             source="manual",
