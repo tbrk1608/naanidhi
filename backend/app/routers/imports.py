@@ -195,7 +195,7 @@ def ingest_all_watched_folder_files(db: Session = Depends(get_db)) -> dict[str, 
 
 @router.get("/batches", response_model=list[ImportBatchOut])
 def list_batches(db: Session = Depends(get_db)) -> list[ImportBatchOut]:
-    rows = list(db.scalars(select(ImportBatch).order_by(desc(ImportBatch.imported_at)).limit(50)).all())
+    rows = list(db.scalars(select(ImportBatch).order_by(desc(ImportBatch.imported_at)).limit(200)).all())
     accts = {a.id: a.name for a in db.scalars(select(Account)).all()}
     insts = {i.id: i.name for i in db.scalars(select(Institution)).all()}
     return [

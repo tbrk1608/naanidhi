@@ -285,20 +285,26 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
               </div>
             </div>
           ))}
-          {anomalies?.price_hikes?.map((h: any) => (
-            <div
-              key={h.merchant}
-              className="p-3 rounded-xl text-xs space-y-1"
-              style={{ backgroundColor: "var(--vf-negative-soft)" }}
-            >
-              <div className="font-semibold" style={{ color: "var(--vf-negative)" }}>
-                {h.merchant} price increase
+          {anomalies?.price_hikes?.map((h: any) => {
+            const isDecrease = Number(h.new_amount) < Number(h.previous_amount);
+            return (
+              <div
+                key={h.merchant}
+                className="p-3 rounded-xl text-xs space-y-1"
+                style={{ backgroundColor: isDecrease ? "var(--vf-positive-soft)" : "var(--vf-negative-soft)" }}
+              >
+                <div
+                  className="font-semibold"
+                  style={{ color: isDecrease ? "var(--vf-positive)" : "var(--vf-negative)" }}
+                >
+                  {h.merchant} {isDecrease ? "price decrease" : "price increase"}
+                </div>
+                <div className="tabular-nums">
+                  {formatMoney(h.previous_amount, h.currency)} → {formatMoney(h.new_amount, h.currency)}
+                </div>
               </div>
-              <div className="tabular-nums">
-                {formatMoney(h.previous_amount, h.currency)} → {formatMoney(h.new_amount, h.currency)}
-              </div>
-            </div>
-          ))}
+            );
+          })}
           {!anomalies?.anomalies?.length && !anomalies?.price_hikes?.length && (
             <p className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
               No unusual spending spikes detected this month.

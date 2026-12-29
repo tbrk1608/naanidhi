@@ -396,14 +396,20 @@ export function OverviewView({ displayCurrency, regionFilter, onNavigate }: Over
                 <div className="min-w-0 pr-2">
                   <div className="font-medium truncate flex items-center gap-1.5">
                     {b.merchant_name}
-                    {b.status === "price_changed" && (
-                      <span
-                        className="vf-badge text-[10px]"
-                        style={{ backgroundColor: "var(--vf-negative-soft)", color: "var(--vf-negative)" }}
-                      >
-                        <AlertTriangle className="w-3 h-3" /> Price hike
-                      </span>
-                    )}
+                    {b.status === "price_changed" && (() => {
+                      const isDrop = b.price_delta !== null && b.price_delta !== undefined && Number(b.price_delta) < 0;
+                      return (
+                        <span
+                          className="vf-badge text-[10px]"
+                          style={{
+                            backgroundColor: isDrop ? "var(--vf-positive-soft)" : "var(--vf-negative-soft)",
+                            color: isDrop ? "var(--vf-positive)" : "var(--vf-negative)",
+                          }}
+                        >
+                          <AlertTriangle className="w-3 h-3" /> {isDrop ? "Price drop" : "Price hike"}
+                        </span>
+                      );
+                    })()}
                   </div>
                   <div className="text-xs capitalize" style={{ color: "var(--vf-ink-muted)" }}>
                     {formatShortDate(b.next_expected_date)} · {b.cadence}

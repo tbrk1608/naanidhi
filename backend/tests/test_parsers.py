@@ -268,6 +268,19 @@ def test_generic_sanitizer_drops_balance_rows_and_empty_or_zero_amounts():
     assert stmt3.transactions[0].raw_description == "Grocery Store"
     assert stmt3.transactions[0].amount == Decimal("-42.10")
 
+    # Concatenated / camelCase balance names without spaces (e.g. BeginningBalance, EndingBalance)
+    concat_csv = (
+        "Date,Description,Amount,Balance\n"
+        "02/01/2026,BeginningBalance,41258.92,41258.92\n"
+        "02/15/2026,OpeningBalance,41258.92,41258.92\n"
+        "02/28/2026,Interest Paid,130.02,51379.87\n"
+        "02/28/2026,EndingBalance,51379.87,51379.87\n"
+    ).encode()
+    stmt4, _, _ = detect_and_parse("marcus_concat.csv", concat_csv)
+    assert len(stmt4.transactions) == 1
+    assert stmt4.transactions[0].raw_description == "Interest Paid"
+    assert stmt4.ending_balance == Decimal("51379.87")
+
 
 def test_pdf_failure_produces_clear_error_message():
     import pytest

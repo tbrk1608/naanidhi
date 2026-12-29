@@ -151,20 +151,20 @@ def parse_date_flexible(value: Any, dayfirst: bool = False) -> date | None:
 
 
 _BALANCE_SUMMARY_DESC_RE = re.compile(
-    r"^\s*(?:(?:beginning|starting|opening|previous|prior|ending|closing|new)\s+balance|balance\s+(?:forward|brought\s+forward|carried\s+forward))\b",
+    r"^\s*(?:(?:beginning|starting|opening|previous|prior|ending|closing|new)[\s_\-]*balance|balance[\s_\-]*(?:forward|brought[\s_\-]*forward|carried[\s_\-]*forward))\b",
     re.IGNORECASE,
 )
 
 
 def is_balance_summary_description(desc: str | None) -> bool:
-    """Return True for statement summary rows (Beginning/Ending/Opening/Closing Balance, Balance Forward)."""
+    """Return True for statement summary rows (Beginning/Ending/Opening/Closing Balance, with or without spaces)."""
     return bool(_BALANCE_SUMMARY_DESC_RE.match(desc or ""))
 
 
 def is_ending_balance_description(desc: str | None) -> bool:
-    """Return True specifically for Ending/Closing/New Balance summary rows."""
+    """Return True specifically for Ending/Closing/New Balance summary rows (with or without spaces)."""
     text = (desc or "").strip().lower()
-    return bool(re.match(r"^(?:ending|closing|new)\s+balance\b", text))
+    return bool(re.match(r"^(?:ending|closing|new)[\s_\-]*balance\b", text))
 
 
 def clean_merchant_name(raw: str) -> str:
