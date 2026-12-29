@@ -2,7 +2,18 @@
 
 A **\$0, zero-aggregator, Docker-hosted** personal finance platform that runs strictly on your own computer (`127.0.0.1`). No Plaid, no cloud SaaS, no email credentials, and no outbound financial traffic.
 
-Built specifically for multi-currency **US (`USD`) + India (`INR`)** finances across **Chase, American Express, Capital One, Discover, Marcus by Goldman Sachs, Wealthfront, Fidelity, and IDFC First Bank**.
+Track **any bank, brokerage, or credit card worldwide** in **any currency** — using universal CSV/Excel/OFX/PDF imports with reusable column-mapping templates, plus built-in specialized presets for **Chase, American Express, Capital One, Discover, Marcus by Goldman Sachs, Wealthfront, Fidelity, and IDFC First Bank**.
+
+---
+
+## Key Features
+
+* **Multi-Currency & Offline FX:** Add any 3-letter currency (quick presets for `EUR`, `GBP`, `CAD`, `AUD`, `JPY`, `SGD`, `AED`, `CHF`, `MXN`, or custom codes/symbols) and define historical exchange rates in **Settings**. Conversions automatically support direct, inverse, and multi-hop cross-currency pairs with zero external API calls.
+* **Universal Bank Statement Imports:** Drop CSV, semicolon/TSV, Excel (`.xlsx`/`.xlsm`), OFX/QFX, or text-based PDF statements from any bank. Map unfamiliar CSV/Excel columns once and save them as reusable templates that auto-match future uploads.
+* **Smart Ledger & Automation:** Deterministic duplicate fingerprinting, cross-account transfer & credit-card payment pairing (including cross-currency remittances), custom categorization **Rules** (create/edit/preview/apply), **Categories & Subcategories**, and recurring bill detection.
+* **Accounts, Net Worth & Investments:** Group checking, savings, credit cards, loans, brokerages, and **manual assets** (gold, silver, land, free cash, etc.). Edit account details/currencies, merge duplicate accounts (e.g., holdings + activity exports), and inspect portfolio holdings with period growth & net contributions.
+* **Cash Flow, Budgets & Year over Year:** Monthly budgets with rollover, interactive Cash Flow plots by category and stacked by account, multi-select account/category filters, custom date ranges across tabs, and a dedicated **Year over Year** overview.
+* **Local AI Insights:** Optional Ollama integration with deterministic SQL tool-calling and an offline fallback engine.
 
 ---
 
@@ -21,32 +32,42 @@ docker compose up --build -d
 # http://127.0.0.1:3000
 ```
 
-By default, VaultFlow loads a realistic **6-month 8-institution USD + INR demo dataset** so you can explore every screen right away. When you're ready for your real accounts, go to **Settings → Clear Demo Data & Start Fresh** (your 8 institutions, categories, and offline FX rates stay pre-configured).
+By default, VaultFlow loads a realistic **6-month multi-bank demo dataset (`USD` + `INR`)** so you can explore every screen right away. When you're ready for your real accounts, go to **Settings → Clear Demo Data & Start Fresh** — your institutions, categories, saved rules, and offline FX rates stay preserved.
 
 ---
 
-## Exporting Statements From Your 8 Institutions
+## Importing Statements (Any Bank)
 
-Drop all files at once onto the **Import** page (or save them into `./imports/` on your computer and click **Import Now** in the Watched Local Folder panel):
+Drop multiple files at once onto the **Import** page, or place exports into `./imports/` on your computer and click the top-bar **Refresh** button (or **Import Now** in the Watched Local Folder panel).
 
-| Institution | Currency | Recommended Export Format | Where to Download |
+### Universal Formats (Any Institution)
+* **CSV / TSV / Semicolon CSV:** Auto-detects delimiters, global currency symbols (`$`, `₹`, `€`, `£`, `¥`, `CA$`, `AED`, `Rs.`, `DR`/`CR`), and US/European decimal formats (`1.234,56`).
+* **Excel (`.xlsx` / `.xlsm`):** Auto-locates the header row and maps columns automatically or via the **Custom CSV / Excel Mapper**.
+* **OFX / QFX:** Supported across most banks worldwide.
+* **Text-Based PDFs:** Extracts structured tables and multi-format dated lines via the **Universal Generic PDF Parser** as a fallback for any bank not listed below.
+* **Saved Mapping Templates:** Map any bank's CSV or Excel columns once, enter a template name, and click **Save Template**. Future uploads with matching column headers auto-parse automatically.
+
+### Built-In Specialized Presets
+Optional institution presets handle bank-specific quirks (such as credit-card sign normalization, mortgage PDFs, and brokerage holdings vs. internal trades):
+
+| Institution | Currency | Supported Formats | Notes / Where to Download |
 | :--- | :--- | :--- | :--- |
-| **Chase** | `USD` | CSV or QFX (Checking & Credit Cards) | Account Activity → Download account activity → `.csv` or Quicken `.qfx` |
-| **American Express** | `USD` | CSV or Excel (`.xlsx`) | Statements & Activity → Download → CSV / Excel *(VaultFlow automatically normalizes Amex's sign convention)* |
-| **Capital One** | `USD` | CSV or QFX | View Account → Download Transactions → CSV *(card last-4 auto-matched)* |
-| **Discover** | `USD` | CSV or QFX | Activity & Statements → Export → CSV *(sign normalized automatically)* |
-| **Marcus by Goldman Sachs** | `USD` | CSV or PDF Statement | Savings Account → Statements / Activity → CSV or monthly PDF |
-| **Wealthfront** | `USD` | CSV or PDF Statement | Cash / Investment Account → Activity Export CSV or monthly PDF |
-| **Fidelity** | `USD` | Activity/History CSV **+** Positions CSV | Activity & Orders → Download CSV; Positions → Download CSV *(auto-updates investment balance snapshot!)* |
-| **IDFC First Bank (India)** | `INR` | Excel (`.xlsx`), CSV, or PDF | NetBanking / Mobile App → Account Statement → Download Excel `.xlsx` *(handles Indian dates, ₹ lakh/crore numbers, UPI/NEFT/IMPS cleanup & ending balance)* |
+| **Chase** | `USD` | CSV, QFX, PDF | Account Activity → Download `.csv` or `.qfx`, or monthly Checking/Card/Mortgage PDF statements |
+| **American Express** | `USD` | CSV, Excel (`.xlsx`), PDF | Statements & Activity → Download → CSV / Excel *(sign convention normalized automatically)* |
+| **Capital One** | `USD` | CSV, QFX, PDF | View Account → Download Transactions *(card last-4 auto-matched)* |
+| **Discover** | `USD` | CSV, QFX, PDF | Activity & Statements → Export *(sign normalized automatically)* |
+| **Marcus by Goldman Sachs** | `USD` | CSV, PDF | Savings Account → Activity CSV or monthly PDF statement |
+| **Wealthfront** | `USD` | CSV, PDF | Cash / Investment Account → Activity CSV or monthly PDF statement |
+| **Fidelity** | `USD` | Activity/History CSV **+** Positions CSV | Activity & Orders CSV *(separates internal trades/reinvestments from deposits)* + Positions CSV *(updates holdings & snapshot balance)* |
+| **IDFC First Bank (India)** | `INR` | Excel (`.xlsx`), CSV, PDF | NetBanking / Mobile App → Account Statement *(handles Indian dates, ₹ grouping, UPI/NEFT/IMPS cleanup & ending balance)* |
 
-Any overlapping statement exports are automatically deduplicated via deterministic `import_hash` fingerprints, credit-card payments & US→India Wise/Remitly transfers are paired so they don't double-count as spending, and every batch can be rolled back in one click.
+Overlapping statement exports are deduplicated via deterministic `import_hash` fingerprints. You can override the target account per file on multi-file imports, and roll back any import batch in one click (automatically refreshing balances and removing accounts left completely empty).
 
 ---
 
 ## Local AI Insights (Ollama — 100% Private, \$0)
 
-VaultFlow's **Ask AI** tab uses deterministic backend SQL tool-calling so the LLM **never invents or hallucinates dollar/rupee math**—and works even offline without Ollama via its deterministic local fallback engine.
+VaultFlow's **Ask AI** tab uses deterministic backend SQL tool-calling so the LLM **never invents or hallucinates your numbers** — and works even offline without Ollama via its deterministic local fallback engine.
 
 ### Option A: Use Ollama on Your Host Computer (Recommended for Mac Apple Silicon / GPU)
 ```bash
