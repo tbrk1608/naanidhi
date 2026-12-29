@@ -6,13 +6,14 @@ from datetime import date
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
 from app.models import Account, Category, Transaction, TransactionSplit
 from app.routers.auth import require_unlocked
 from app.schemas import (
+    LearnMerchantRequest,
     TransactionBulkUpdate,
     TransactionCreate,
     TransactionOut,
@@ -23,7 +24,11 @@ from app.schemas import (
 )
 from app.services.fx import FxConverter
 from app.services.ingestion import pair_transfers_and_remittances
-from app.services.rules_engine import apply_rules_to_transactions
+from app.services.rules_engine import (
+    apply_learned_merchant_history,
+    apply_rules_to_transactions,
+    upsert_learned_merchant_rule,
+)
 
 router = APIRouter(prefix="/api/transactions", tags=["transactions"], dependencies=[Depends(require_unlocked)])
 
@@ -189,6 +194,7 @@ def create_transaction(
     db.flush()
     if payload.category_id is None:
         apply_rules_to_transactions(db, [tx])
+        apply_learned_merchant_history(db, [tx])
     pair_transfers_and_remittances(db, [tx])
     db.commit()
     tx = db.scalar(
@@ -201,6 +207,41 @@ def create_transaction(
         )
     )
     return _serialize_tx(tx, FxConverter(db), display_currency.upper())
+
+
+@router.get("/merchant-count")
+def count_matching_merchant(
+    merchant_name: str = Query(..., min_length=1),
+    exclude_id: uuid.UUID | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    stmt = select(func.count(Transaction.id)).where(
+        func.lower(Transaction.merchant_name) == merchant_name.strip().lower()
+    )
+    if exclude_id:
+        stmt = stmt.where(Transaction.id != exclude_id)
+    count = int(db.scalar(stmt) or 0)
+    return {"count": count}
+
+
+@router.post("/learn-merchant")
+def learn_merchant_category(
+    payload: LearnMerchantRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    try:
+        result = upsert_learned_merchant_rule(
+            db,
+            merchant_name=payload.merchant_name,
+            category_id=payload.category_id,
+            apply_to_existing=payload.apply_to_existing,
+            save_rule=payload.save_rule,
+            only_uncategorized=payload.only_uncategorized,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    db.commit()
+    return result
 
 
 @router.patch("/{transaction_id}", response_model=TransactionOut)

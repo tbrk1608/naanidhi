@@ -388,7 +388,31 @@ class ImportBatchOut(ORMBase):
     imported_at: datetime
 
 
-# --- AI ---
+# --- AI & Auto-Learning ---
+class LearnMerchantRequest(BaseModel):
+    merchant_name: str = Field(min_length=1, max_length=160)
+    category_id: uuid.UUID
+    apply_to_existing: bool = True
+    save_rule: bool = True
+    only_uncategorized: bool = False
+
+
+class AiCategorizeRequest(BaseModel):
+    limit: int = Field(default=25, ge=1, le=50)
+    use_llm: bool = True
+
+
+class AiCategorizeApplyItem(BaseModel):
+    merchant_name: str = Field(min_length=1, max_length=160)
+    category_id: uuid.UUID
+    save_rule: bool = True
+    apply_to_all_matching: bool = False
+
+
+class AiCategorizeApplyRequest(BaseModel):
+    items: list[AiCategorizeApplyItem] = Field(default_factory=list)
+
+
 class AiChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     display_currency: str | None = None

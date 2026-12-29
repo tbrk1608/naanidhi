@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { AlertTriangle, Cpu, Send, Sparkles, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, CheckCheck, Cpu, Send, Sparkles, Trash2 } from "lucide-react";
 import { api, DisplayCurrency } from "@/lib/api";
-import { formatMoney } from "@/lib/format";
+import { formatCategoryLabel, formatMoney } from "@/lib/format";
 
 interface AskAiViewProps {
   displayCurrency: DisplayCurrency;
@@ -16,25 +16,43 @@ const SUGGESTED_PROMPTS = [
   "Compare my dining and groceries spending over the last 90 days.",
 ];
 
+function sourceBadge(source?: string) {
+  if (source === "history") {
+    return { label: "Learned", bg: "var(--vf-positive-soft)", color: "var(--vf-positive)" };
+  }
+  if (source === "ollama") {
+    return { label: "Local AI", bg: "var(--vf-brand-soft)", color: "var(--vf-brand)" };
+  }
+  return { label: "Keyword", bg: "var(--vf-surface-subtle)", color: "var(--vf-ink-muted)" };
+}
+
 export function AskAiView({ displayCurrency }: AskAiViewProps) {
   const [status, setStatus] = useState<any>(null);
   const [messages, setMessages] = useState<any[]>([]);
   const [anomalies, setAnomalies] = useState<any>(null);
+  const [categories, setCategories] = useState<any[]>([]);
   const [suggestions, setSuggestions] = useState<any[]>([]);
+  const [catOverrides, setCatOverrides] = useState<Record<string, string>>({});
+  const [saveAsRule, setSaveAsRule] = useState(true);
+  const [scanningAi, setScanningAi] = useState(false);
+  const [applyingAi, setApplyingAi] = useState(false);
+  const [aiScanNote, setAiScanNote] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
 
   async function load() {
-    const [st, msgs, anom, sugg] = await Promise.all([
+    const [st, msgs, anom, sugg, cats] = await Promise.all([
       api.aiStatus(),
       api.aiMessages(),
       api.aiAnomalies(displayCurrency),
       api.aiCategorySuggestions(),
+      api.listCategories(),
     ]);
     setStatus(st);
     setMessages(msgs);
     setAnomalies(anom);
     setSuggestions(sugg);
+    setCategories(cats);
   }
 
   useEffect(() => {
@@ -58,16 +76,73 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
     }
   }
 
+  async function handleScanWithLocalAi() {
+    setScanningAi(true);
+    setAiScanNote(null);
+    try {
+      const res = await api.aiCategorizeSuggestions(20, true);
+      setSuggestions(res.suggestions || []);
+      setCatOverrides({});
+      if (res.ollama_error) {
+        setAiScanNote(res.ollama_error);
+      } else if (res.ollama_used) {
+        setAiScanNote(
+          `Scanned with local ${res.ollama_model} (100% offline). Found ${(res.suggestions || []).length} suggestion(s).`
+        );
+      } else if ((res.suggestions || []).length > 0) {
+        setAiScanNote("Matched uncategorized merchants using your learned history and local keywords.");
+      } else {
+        setAiScanNote("No uncategorized merchants found.");
+      }
+    } catch (err) {
+      setAiScanNote(err instanceof Error ? err.message : "Failed to scan uncategorized merchants.");
+    } finally {
+      setScanningAi(false);
+    }
+  }
+
   async function acceptSuggestion(s: any) {
-    await api.createRule({
-      name: `${s.merchant_name} -> ${s.suggested_category_name}`,
-      priority: 80,
-      conditions: { merchant_contains: s.merchant_name },
-      actions: { category_id: s.suggested_category_id },
-      enabled: true,
-    });
-    await api.applyAllRules();
-    load();
+    setApplyingAi(true);
+    try {
+      const chosenCatId = catOverrides[s.merchant_name] || s.suggested_category_id;
+      const res = await api.aiCategorizeApply([
+        {
+          merchant_name: s.merchant_name,
+          category_id: chosenCatId,
+          save_rule: saveAsRule,
+          apply_to_all_matching: false,
+        },
+      ]);
+      setSuggestions((prev) => prev.filter((item) => item.merchant_name !== s.merchant_name));
+      setAiScanNote(
+        `Categorized ${res.updated_transactions} transaction(s) for "${s.merchant_name}"${
+          res.rules_saved > 0 ? " and saved a rule for future imports." : "."
+        }`
+      );
+    } finally {
+      setApplyingAi(false);
+    }
+  }
+
+  async function acceptAllSuggestions() {
+    if (!suggestions.length) return;
+    setApplyingAi(true);
+    try {
+      const items = suggestions.map((s) => ({
+        merchant_name: s.merchant_name,
+        category_id: catOverrides[s.merchant_name] || s.suggested_category_id,
+        save_rule: saveAsRule,
+        apply_to_all_matching: false,
+      }));
+      const res = await api.aiCategorizeApply(items);
+      setSuggestions([]);
+      setCatOverrides({});
+      setAiScanNote(
+        `Applied ${res.applied_merchants} merchant(s) (${res.updated_transactions} transaction(s) updated, ${res.rules_saved} rule(s) saved).`
+      );
+    } finally {
+      setApplyingAi(false);
+    }
   }
 
   return (
@@ -85,7 +160,7 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
             <div>
               <h2 className="text-base font-semibold tracking-tight">Ask Your Money (100% Local AI)</h2>
               <p className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
-                Calls deterministic PostgreSQL tools so every dollar &amp; rupee figure is exact.
+                Calls deterministic PostgreSQL tools so every figure is exact — zero cloud traffic.
               </p>
             </div>
           </div>
@@ -122,7 +197,7 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
           {messages.length === 0 && (
             <div className="py-8 space-y-4">
               <p className="text-sm text-center" style={{ color: "var(--vf-ink-secondary)" }}>
-                Ask anything about your spending, net worth, budgets, subscriptions, or US vs. India accounts.
+                Ask anything about your spending, net worth, budgets, subscriptions, or multi-currency accounts.
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {SUGGESTED_PROMPTS.map((p) => (
@@ -185,7 +260,7 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
         </form>
       </div>
 
-      {/* Right Column: Proactive Anomalies & AI Category Suggestions */}
+      {/* Right Column: Proactive Anomalies & Smart Local AI Auto-Categorization */}
       <div className="space-y-6">
         <div className="vf-card p-5 space-y-3">
           <div className="flex items-center gap-2 font-semibold text-sm">
@@ -232,29 +307,124 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
         </div>
 
         <div className="vf-card p-5 space-y-3">
-          <div className="flex items-center gap-2 font-semibold text-sm">
-            <Sparkles className="w-4 h-4" style={{ color: "var(--vf-brand)" }} />
-            Smart Category Suggestions
-          </div>
-          {suggestions.map((s) => (
-            <div key={s.transaction_id} className="vf-card-subtle p-3 text-xs space-y-2">
-              <div className="flex justify-between">
-                <strong className="truncate pr-2">{s.merchant_name}</strong>
-                <span className="tabular-nums">{formatMoney(s.sample_amount, s.currency)}</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span style={{ color: "var(--vf-ink-muted)" }}>
-                  Suggest: <strong>{s.suggested_category_name}</strong>
-                </span>
-                <button onClick={() => acceptSuggestion(s)} className="vf-btn-primary text-[11px] py-1 px-2.5">
-                  Apply &amp; Create Rule
-                </button>
-              </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold text-sm">
+              <Sparkles className="w-4 h-4" style={{ color: "var(--vf-brand)" }} />
+              Smart Auto-Categorize
             </div>
-          ))}
+            <button
+              type="button"
+              onClick={handleScanWithLocalAi}
+              disabled={scanningAi}
+              className="vf-btn-secondary text-[11px] py-1 px-2.5"
+              title="Uses your learned history + local Ollama LLM (100% offline) to classify uncategorized merchants"
+            >
+              <Sparkles className="w-3 h-3" />
+              {scanningAi ? "Scanning..." : "Scan with Local AI"}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <label className="flex items-center gap-1.5 cursor-pointer select-none" style={{ color: "var(--vf-ink-secondary)" }}>
+              <input
+                type="checkbox"
+                checked={saveAsRule}
+                onChange={(e) => setSaveAsRule(e.target.checked)}
+              />
+              Save as Rules for future imports
+            </label>
+            {suggestions.length > 1 && (
+              <button
+                type="button"
+                disabled={applyingAi}
+                onClick={acceptAllSuggestions}
+                className="vf-btn-primary text-[11px] py-1 px-2.5"
+              >
+                <CheckCheck className="w-3 h-3" />
+                Approve All ({suggestions.length})
+              </button>
+            )}
+          </div>
+
+          {aiScanNote && (
+            <div
+              className="text-[11px] px-2.5 py-1.5 rounded-lg"
+              style={{ backgroundColor: "var(--vf-brand-soft)", color: "var(--vf-brand)" }}
+            >
+              {aiScanNote}
+            </div>
+          )}
+
+          <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-0.5">
+            {suggestions.map((s) => {
+              const badge = sourceBadge(s.source);
+              const selectedCat = catOverrides[s.merchant_name] || s.suggested_category_id;
+              return (
+                <div key={s.merchant_name} className="vf-card-subtle p-3 text-xs space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold truncate">{s.merchant_name}</div>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                        <span
+                          className="vf-badge text-[10px]"
+                          style={{ backgroundColor: badge.bg, color: badge.color }}
+                        >
+                          {badge.label}
+                        </span>
+                        {s.matching_count > 1 && (
+                          <span className="text-[10px] tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>
+                            {s.matching_count} txns
+                          </span>
+                        )}
+                        {s.confidence === "low" && (
+                          <span className="text-[10px]" style={{ color: "var(--vf-warning)" }}>
+                            Low confidence
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <span className="tabular-nums shrink-0 font-medium">
+                      {formatMoney(s.sample_amount, s.currency)}
+                    </span>
+                  </div>
+
+                  {s.reason && (
+                    <div className="text-[11px]" style={{ color: "var(--vf-ink-muted)" }}>
+                      {s.reason}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      className="vf-input text-[11px] py-1 px-2 flex-1 min-w-0"
+                      value={selectedCat}
+                      onChange={(e) =>
+                        setCatOverrides((prev) => ({ ...prev, [s.merchant_name]: e.target.value }))
+                      }
+                    >
+                      {categories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {formatCategoryLabel(c)}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={applyingAi}
+                      onClick={() => acceptSuggestion(s)}
+                      className="vf-btn-primary text-[11px] py-1 px-2.5 shrink-0"
+                    >
+                      <Check className="w-3 h-3" /> Apply
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
           {suggestions.length === 0 && (
             <p className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
-              All recognizable merchants are already categorized.
+              Click <strong>Scan with Local AI</strong> to classify any remaining uncategorized merchants using your past mappings and local Ollama.
             </p>
           )}
         </div>

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { ArrowLeftRight, Plus, Search, Split, Trash2 } from "lucide-react";
+import { ArrowLeftRight, Check, CheckCheck, Plus, Search, Sparkles, Split, Trash2, X } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatCategoryLabel, formatMoney, formatShortDate } from "@/lib/format";
 import { DateRangeControl, DateRangeValue, presetToDates } from "@/components/DateRangeControl";
@@ -50,6 +50,28 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
     notes: "",
   });
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [learnPrompt, setLearnPrompt] = useState<{
+    merchant_name: string;
+    category_id: string;
+    category_label: string;
+    other_count: number;
+  } | null>(null);
+  const [learningBusy, setLearningBusy] = useState(false);
+
+  // Local AI batch categorization modal state
+  const [showAiModal, setShowAiModal] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiApplying, setAiApplying] = useState(false);
+  const [aiMeta, setAiMeta] = useState<{
+    ollama_used: boolean;
+    ollama_model: string;
+    ollama_error: string | null;
+    total_uncategorized_merchants: number;
+    total_uncategorized_transactions: number;
+  } | null>(null);
+  const [aiSuggestions, setAiSuggestions] = useState<any[]>([]);
+  const [aiCatOverrides, setAiCatOverrides] = useState<Record<string, string>>({});
+  const [aiSaveRules, setAiSaveRules] = useState(true);
 
   async function loadMeta() {
     const [accts, cats] = await Promise.all([
@@ -105,13 +127,115 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
     page,
   ]);
 
-  async function handleInlineCategory(txId: string, catId: string) {
+  async function handleInlineCategory(tx: any, catId: string) {
     await api.updateTransaction(
-      txId,
+      tx.id,
       catId ? { category_id: catId } : { clear_category: true },
       displayCurrency
     );
     loadTxs();
+    if (catId && tx.merchant_name) {
+      const cat = categories.find((c) => c.id === catId);
+      let otherCount = 0;
+      try {
+        const res = await api.countMatchingMerchant(tx.merchant_name, tx.id);
+        otherCount = res.count || 0;
+      } catch {
+        otherCount = 0;
+      }
+      setLearnPrompt({
+        merchant_name: tx.merchant_name,
+        category_id: catId,
+        category_label: cat ? formatCategoryLabel(cat) : "Selected Category",
+        other_count: otherCount,
+      });
+    } else {
+      setLearnPrompt(null);
+    }
+  }
+
+  async function handleLearnMerchant(applyToExisting: boolean, saveRule: boolean) {
+    if (!learnPrompt) return;
+    setLearningBusy(true);
+    try {
+      const res = await api.learnMerchant({
+        merchant_name: learnPrompt.merchant_name,
+        category_id: learnPrompt.category_id,
+        apply_to_existing: applyToExisting,
+        save_rule: saveRule,
+      });
+      const parts: string[] = [];
+      if (applyToExisting && res.updated_count > 0) {
+        parts.push(`updated ${res.updated_count} matching transaction(s)`);
+      }
+      if (saveRule && res.rule_action !== "none") {
+        parts.push(`${res.rule_action} auto-rule for future imports`);
+      }
+      setStatusMsg(
+        `Learned "${learnPrompt.merchant_name}" → ${learnPrompt.category_label}${
+          parts.length ? ` (${parts.join(", ")})` : ""
+        }.`
+      );
+      setLearnPrompt(null);
+      loadTxs();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Failed to save learned mapping.");
+    } finally {
+      setLearningBusy(false);
+    }
+  }
+
+  async function openAiCategorizer() {
+    setShowAiModal(true);
+    setAiLoading(true);
+    setAiMeta(null);
+    setAiSuggestions([]);
+    setAiCatOverrides({});
+    try {
+      const res = await api.aiCategorizeSuggestions(25, true);
+      setAiSuggestions(res.suggestions || []);
+      setAiMeta({
+        ollama_used: Boolean(res.ollama_used),
+        ollama_model: res.ollama_model || "",
+        ollama_error: res.ollama_error || null,
+        total_uncategorized_merchants: res.total_uncategorized_merchants || 0,
+        total_uncategorized_transactions: res.total_uncategorized_transactions || 0,
+      });
+    } catch (err) {
+      setAiMeta({
+        ollama_used: false,
+        ollama_model: "",
+        ollama_error: err instanceof Error ? err.message : "Unable to run local AI categorization.",
+        total_uncategorized_merchants: 0,
+        total_uncategorized_transactions: 0,
+      });
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
+  async function applyAiItems(itemsToApply: any[]) {
+    if (!itemsToApply.length) return;
+    setAiApplying(true);
+    try {
+      const payload = itemsToApply.map((s) => ({
+        merchant_name: s.merchant_name,
+        category_id: aiCatOverrides[s.merchant_name] || s.suggested_category_id,
+        save_rule: aiSaveRules,
+        apply_to_all_matching: false,
+      }));
+      const res = await api.aiCategorizeApply(payload);
+      const appliedNames = new Set(itemsToApply.map((s) => s.merchant_name));
+      setAiSuggestions((prev) => prev.filter((s) => !appliedNames.has(s.merchant_name)));
+      setStatusMsg(
+        `Auto-categorized ${res.updated_transactions} transaction(s) across ${res.applied_merchants} merchant(s)${
+          res.rules_saved > 0 ? ` and saved ${res.rules_saved} rule(s) for future imports` : ""
+        }.`
+      );
+      loadTxs();
+    } finally {
+      setAiApplying(false);
+    }
   }
 
   async function handleBulkCategorize() {
@@ -241,6 +365,13 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
             Hide Transfers
           </label>
 
+          <button
+            onClick={openAiCategorizer}
+            className="vf-btn-secondary text-xs py-2"
+            title="Auto-categorize uncategorized merchants using learned history & local Ollama AI (100% offline)"
+          >
+            <Sparkles className="w-3.5 h-3.5" /> AI Categorize
+          </button>
           <button onClick={handleAutoPair} className="vf-btn-secondary text-xs py-2">
             <ArrowLeftRight className="w-3.5 h-3.5" /> Pair Transfers
           </button>
@@ -294,9 +425,72 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
           )}
         </div>
 
+        {learnPrompt && (
+          <div
+            className="text-xs px-3.5 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2.5 border"
+            style={{
+              backgroundColor: "var(--vf-brand-soft)",
+              borderColor: "var(--vf-brand)",
+              color: "var(--vf-ink)",
+            }}
+          >
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--vf-brand)" }} />
+              <span>
+                Updated <strong>{learnPrompt.merchant_name}</strong> → <strong>{learnPrompt.category_label}</strong>.{" "}
+                {learnPrompt.other_count > 0
+                  ? `Apply to ${learnPrompt.other_count} other matching transaction(s) and save a rule for future imports?`
+                  : "Save a rule so future imports auto-categorize this merchant?"}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {learnPrompt.other_count > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={learningBusy}
+                    onClick={() => handleLearnMerchant(true, true)}
+                    className="vf-btn-primary text-[11px] py-1 px-2.5"
+                  >
+                    Apply to All &amp; Remember
+                  </button>
+                  <button
+                    type="button"
+                    disabled={learningBusy}
+                    onClick={() => handleLearnMerchant(false, true)}
+                    className="vf-btn-secondary text-[11px] py-1 px-2.5"
+                  >
+                    Save Rule Only
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={learningBusy}
+                  onClick={() => handleLearnMerchant(false, true)}
+                  className="vf-btn-primary text-[11px] py-1 px-2.5"
+                >
+                  Remember for Future
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setLearnPrompt(null)}
+                className="p-1 rounded hover:opacity-75 cursor-pointer"
+                title="Dismiss"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {statusMsg && (
-          <div className="text-xs px-3 py-2 rounded-lg" style={{ backgroundColor: "var(--vf-brand-soft)", color: "var(--vf-brand)" }}>
-            {statusMsg}
+          <div className="text-xs px-3 py-2 rounded-lg flex items-center justify-between gap-2" style={{ backgroundColor: "var(--vf-brand-soft)", color: "var(--vf-brand)" }}>
+            <span>{statusMsg}</span>
+            <button type="button" onClick={() => setStatusMsg(null)} className="shrink-0 cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
       </div>
@@ -371,7 +565,7 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                   <select
                     className="vf-input text-xs py-1 px-2 max-w-[180px]"
                     value={tx.category_id || ""}
-                    onChange={(e) => handleInlineCategory(tx.id, e.target.value)}
+                    onChange={(e) => handleInlineCategory(tx, e.target.value)}
                   >
                     <option value="">Uncategorized</option>
                     {categories.map((c) => (
@@ -605,6 +799,181 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Local AI Auto-Categorize Modal */}
+      {showAiModal && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+          <div className="vf-card w-full max-w-2xl p-6 space-y-4 max-h-[85vh] flex flex-col">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold flex items-center gap-2">
+                  <Sparkles className="w-4 h-4" style={{ color: "var(--vf-brand)" }} />
+                  Auto-Categorize Uncategorized Merchants (100% Local)
+                </h3>
+                <p className="text-xs mt-0.5" style={{ color: "var(--vf-ink-muted)" }}>
+                  Uses your past manual categorizations, local keyword rules, and your local Ollama model — zero internet required.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAiModal(false)}
+                className="p-1 rounded hover:opacity-75 cursor-pointer"
+                title="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {aiMeta && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className="vf-badge text-[11px]"
+                    style={{
+                      backgroundColor: aiMeta.ollama_used ? "var(--vf-positive-soft)" : "var(--vf-surface-subtle)",
+                      color: aiMeta.ollama_used ? "var(--vf-positive)" : "var(--vf-ink-muted)",
+                    }}
+                  >
+                    {aiMeta.ollama_used
+                      ? `Local Ollama (${aiMeta.ollama_model}) active`
+                      : "Learned History & Local Keywords"}
+                  </span>
+                  <span style={{ color: "var(--vf-ink-muted)" }}>
+                    {aiMeta.total_uncategorized_merchants} uncategorized merchant(s) ({aiMeta.total_uncategorized_transactions} txn(s))
+                  </span>
+                </div>
+                <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={aiSaveRules}
+                    onChange={(e) => setAiSaveRules(e.target.checked)}
+                  />
+                  Remember as Rules for future imports
+                </label>
+              </div>
+            )}
+
+            {aiMeta?.ollama_error && (
+              <div
+                className="text-xs px-3 py-2 rounded-lg"
+                style={{ backgroundColor: "var(--vf-warning-soft)", color: "var(--vf-warning)" }}
+              >
+                {aiMeta.ollama_error}
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+              {aiLoading && (
+                <div className="py-10 text-center text-xs" style={{ color: "var(--vf-ink-muted)" }}>
+                  Scanning uncategorized merchants with learned history &amp; local Ollama AI...
+                </div>
+              )}
+
+              {!aiLoading && aiSuggestions.length === 0 && (
+                <div className="py-10 text-center text-xs" style={{ color: "var(--vf-ink-muted)" }}>
+                  No category suggestions waiting. All recognizable uncategorized merchants are handled!
+                </div>
+              )}
+
+              {!aiLoading &&
+                aiSuggestions.map((s) => {
+                  const badge =
+                    s.source === "history"
+                      ? { label: "Learned", bg: "var(--vf-positive-soft)", color: "var(--vf-positive)" }
+                      : s.source === "ollama"
+                      ? { label: "Local AI", bg: "var(--vf-brand-soft)", color: "var(--vf-brand)" }
+                      : { label: "Keyword", bg: "var(--vf-surface-subtle)", color: "var(--vf-ink-muted)" };
+                  const chosenCat = aiCatOverrides[s.merchant_name] || s.suggested_category_id;
+                  return (
+                    <div
+                      key={s.merchant_name}
+                      className="vf-card-subtle p-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-0.5 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold truncate">{s.merchant_name}</span>
+                          <span
+                            className="vf-badge text-[10px]"
+                            style={{ backgroundColor: badge.bg, color: badge.color }}
+                          >
+                            {badge.label}
+                          </span>
+                          {s.matching_count > 1 && (
+                            <span className="text-[10px] tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>
+                              {s.matching_count} txns
+                            </span>
+                          )}
+                          {s.confidence === "low" && (
+                            <span className="text-[10px]" style={{ color: "var(--vf-warning)" }}>
+                              Review (low confidence)
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] truncate" style={{ color: "var(--vf-ink-muted)" }}>
+                          {s.reason} · Sample: {formatMoney(s.sample_amount, s.currency)}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <select
+                          className="vf-input text-xs py-1 px-2 max-w-[190px]"
+                          value={chosenCat}
+                          onChange={(e) =>
+                            setAiCatOverrides((prev) => ({ ...prev, [s.merchant_name]: e.target.value }))
+                          }
+                        >
+                          {categories.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {formatCategoryLabel(c)}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={aiApplying}
+                          onClick={() => applyAiItems([s])}
+                          className="vf-btn-primary text-xs py-1 px-2.5"
+                        >
+                          <Check className="w-3.5 h-3.5" /> Approve
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t" style={{ borderColor: "var(--vf-border)" }}>
+              <button
+                type="button"
+                onClick={openAiCategorizer}
+                disabled={aiLoading || aiApplying}
+                className="vf-btn-secondary text-xs"
+              >
+                Re-scan
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAiModal(false)}
+                  className="vf-btn-secondary text-xs"
+                >
+                  Close
+                </button>
+                {aiSuggestions.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={aiApplying || aiLoading}
+                    onClick={() => applyAiItems(aiSuggestions)}
+                    className="vf-btn-primary text-xs"
+                  >
+                    <CheckCheck className="w-3.5 h-3.5" />
+                    {aiApplying ? "Applying..." : `Approve All (${aiSuggestions.length})`}
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

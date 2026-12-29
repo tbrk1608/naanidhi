@@ -209,6 +209,18 @@ export const api = {
       body: JSON.stringify(splits),
     }),
   pairTransfers: () => request<any>("/api/transactions/pair-transfers", { method: "POST" }),
+  countMatchingMerchant: (merchantName: string, excludeId?: string) => {
+    const qs = new URLSearchParams({ merchant_name: merchantName });
+    if (excludeId) qs.set("exclude_id", excludeId);
+    return request<{ count: number }>(`/api/transactions/merchant-count?${qs.toString()}`);
+  },
+  learnMerchant: (body: {
+    merchant_name: string;
+    category_id: string;
+    apply_to_existing?: boolean;
+    save_rule?: boolean;
+    only_uncategorized?: boolean;
+  }) => request<any>("/api/transactions/learn-merchant", { method: "POST", body: JSON.stringify(body) }),
   deleteTransaction: (id: string) => request<any>(`/api/transactions/${id}`, { method: "DELETE" }),
 
   // Budgets
@@ -310,4 +322,21 @@ export const api = {
   aiAnomalies: (displayCurrency: DisplayCurrency) =>
     request<any>(`/api/ai/anomalies?display_currency=${displayCurrency}`),
   aiCategorySuggestions: () => request<any[]>("/api/ai/category-suggestions"),
+  aiCategorizeSuggestions: (limit = 25, useLlm = true) =>
+    request<any>("/api/ai/categorize-suggestions", {
+      method: "POST",
+      body: JSON.stringify({ limit, use_llm: useLlm }),
+    }),
+  aiCategorizeApply: (
+    items: Array<{
+      merchant_name: string;
+      category_id: string;
+      save_rule?: boolean;
+      apply_to_all_matching?: boolean;
+    }>
+  ) =>
+    request<any>("/api/ai/categorize-apply", {
+      method: "POST",
+      body: JSON.stringify({ items }),
+    }),
 };

@@ -1,19 +1,26 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import asc, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import AiConversationMessage
 from app.routers.auth import require_unlocked
-from app.schemas import AiChatIn, AiMessageOut
+from app.schemas import (
+    AiCategorizeApplyRequest,
+    AiCategorizeRequest,
+    AiChatIn,
+    AiMessageOut,
+)
 from app.services.ai_ollama import (
     ask_local_ai,
     check_ollama_status,
     detect_spending_anomalies,
     suggest_categories_for_uncategorized,
+    suggest_categories_with_ai,
 )
+from app.services.rules_engine import upsert_learned_merchant_rule
 
 router = APIRouter(prefix="/api/ai", tags=["ai"], dependencies=[Depends(require_unlocked)])
 
@@ -62,3 +69,51 @@ def get_category_suggestions(
     db: Session = Depends(get_db),
 ) -> list[dict]:
     return suggest_categories_for_uncategorized(db, limit=limit)
+
+
+@router.post("/categorize-suggestions")
+async def post_ai_categorize_suggestions(
+    payload: AiCategorizeRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    return await suggest_categories_with_ai(
+        db,
+        limit=payload.limit,
+        use_llm=payload.use_llm,
+    )
+
+
+@router.post("/categorize-apply")
+def apply_ai_categorize_suggestions(
+    payload: AiCategorizeApplyRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    if not payload.items:
+        return {"applied_merchants": 0, "updated_transactions": 0, "rules_saved": 0}
+
+    applied_merchants = 0
+    updated_txs = 0
+    rules_saved = 0
+    for item in payload.items:
+        try:
+            res = upsert_learned_merchant_rule(
+                db,
+                merchant_name=item.merchant_name,
+                category_id=item.category_id,
+                apply_to_existing=True,
+                save_rule=item.save_rule,
+                only_uncategorized=not item.apply_to_all_matching,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        applied_merchants += 1
+        updated_txs += int(res["updated_count"])
+        if res["rule_action"] in ("created", "updated"):
+            rules_saved += 1
+
+    db.commit()
+    return {
+        "applied_merchants": applied_merchants,
+        "updated_transactions": updated_txs,
+        "rules_saved": rules_saved,
+    }

@@ -273,66 +273,134 @@ def detect_spending_anomalies(
     }
 
 
-def suggest_categories_for_uncategorized(db: Session, limit: int = 15) -> list[dict[str, Any]]:
-    """Suggest categories for uncategorized merchants using learned history + heuristics."""
-    categories = list(db.scalars(select(Category)).all())
-    cat_by_name = {c.name.lower(): c for c in categories}
+_FALLBACK_HEURISTICS: list[tuple[tuple[str, ...], str]] = [
+    (("market", "grocery", "grocer", "foods", "mart", "trader joe", "costco", "safeway", "kroger", "sprouts"), "Groceries"),
+    (("cafe", "coffee", "starbucks", "grill", "bistro", "kitchen", "bakery", "restaurant", "pizza", "sushi", "chipotle"), "Dining & Coffee"),
+    (("air", "airline", "delta", "united", "hotel", "marriott", "hilton", "airbnb", "resort", "flight"), "Travel & Flights"),
+    (("uber", "lyft", "shell", "exxon", "chevron", "gas", "fuel", "parking", "transit"), "Transport & Rideshare"),
+    (("pharmacy", "cvs", "walgreens", "clinic", "hospital", "dental", "medical", "gym", "fitness"), "Health & Fitness"),
+    (("netflix", "spotify", "hulu", "icloud", "youtube", "chatgpt", "subscription"), "Subscriptions"),
+    (("xfinity", "comcast", "verizon", "at&t", "electric", "water utility", "airtel", "jio"), "Utilities & Internet"),
+    (("geico", "progressive", "state farm", "insurance"), "Insurance"),
+    (("rent", "apartments", "mortgage"), "Rent & Housing"),
+    (("swiggy", "zomato", "blinkit", "zepto", "upi", "india"), "India Local & Family"),
+    (("amazon", "target", "walmart", "best buy", "store", "shop"), "Shopping"),
+    (("payroll", "salary", "direct dep"), "Salary & Payroll"),
+    (("dividend", "interest"), "Interest & Dividends"),
+]
 
-    # Build merchant -> category frequency map from categorized transactions
+
+def _collect_uncategorized_groups(
+    db: Session,
+) -> tuple[
+    list[Category],
+    dict[str, dict[Any, int]],
+    list[tuple[str, str]],
+    list[dict[str, Any]],
+    int,
+]:
+    categories = list(db.scalars(select(Category)).all())
+    cat_by_id = {c.id: c for c in categories}
+
+    # Build merchant -> category frequency map from all previously categorized transactions
     known_map: dict[str, dict[Any, int]] = defaultdict(lambda: defaultdict(int))
+    merchant_display: dict[str, str] = {}
     for tx in db.scalars(select(Transaction).where(Transaction.category_id.is_not(None))).all():
-        key = tx.merchant_name.strip().lower()
+        key = (tx.merchant_name or "").strip().lower()
+        if not key:
+            continue
         known_map[key][tx.category_id] += 1
+        merchant_display.setdefault(key, tx.merchant_name.strip())
+
+    # Top user examples (few-shot learning context for local Ollama)
+    ranked_examples: list[tuple[int, str, str]] = []
+    for m_key, counts in known_map.items():
+        top_cat_id, freq = max(counts.items(), key=lambda x: x[1])
+        cat = cat_by_id.get(top_cat_id)
+        if cat:
+            ranked_examples.append((freq, merchant_display[m_key], cat.name))
+    ranked_examples.sort(key=lambda x: x[0], reverse=True)
+    few_shot_examples = [(m, c) for _, m, c in ranked_examples[:25]]
 
     uncat = list(
         db.scalars(
             select(Transaction)
             .where(Transaction.category_id.is_(None), Transaction.is_transfer.is_(False))
             .order_by(desc(Transaction.posted_date))
-            .limit(100)
+            .limit(500)
         ).all()
     )
 
-    seen_merchants: set[str] = set()
-    suggestions = []
+    groups_by_key: dict[str, dict[str, Any]] = {}
     for tx in uncat:
-        m_key = tx.merchant_name.strip().lower()
-        if m_key in seen_merchants:
+        m_key = (tx.merchant_name or "").strip().lower()
+        if not m_key:
             continue
-        seen_merchants.add(m_key)
+        if m_key not in groups_by_key:
+            groups_by_key[m_key] = {
+                "merchant_key": m_key,
+                "merchant_name": tx.merchant_name.strip(),
+                "sample_tx": tx,
+                "matching_count": 1,
+            }
+        else:
+            groups_by_key[m_key]["matching_count"] += 1
 
-        suggested_cat = None
-        reason = "Heuristic match"
+    groups = sorted(
+        groups_by_key.values(),
+        key=lambda g: (g["matching_count"], g["sample_tx"].posted_date),
+        reverse=True,
+    )
+    return categories, known_map, few_shot_examples, groups, len(uncat)
+
+
+def _match_heuristic_category(tx: Transaction, cat_by_name: dict[str, Category]) -> Category | None:
+    text = f"{tx.merchant_name} {tx.raw_description}".lower()
+    for words, cname in _FALLBACK_HEURISTICS:
+        if any(w in text for w in words):
+            cat = cat_by_name.get(cname.lower())
+            if cat:
+                return cat
+    return None
+
+
+def suggest_categories_for_uncategorized(db: Session, limit: int = 15) -> list[dict[str, Any]]:
+    """Suggest categories for uncategorized merchants using learned history + local heuristics."""
+    categories, known_map, _, groups, _ = _collect_uncategorized_groups(db)
+    cat_by_id = {c.id: c for c in categories}
+    cat_by_name = {c.name.lower(): c for c in categories}
+
+    suggestions: list[dict[str, Any]] = []
+    for g in groups:
+        tx: Transaction = g["sample_tx"]
+        m_key = g["merchant_key"]
+        suggested_cat: Category | None = None
+        source = "heuristic"
+        confidence = "medium"
+        reason = "Keyword match"
 
         if m_key in known_map:
             top_cat_id = max(known_map[m_key].items(), key=lambda x: x[1])[0]
-            suggested_cat = next((c for c in categories if c.id == top_cat_id), None)
-            reason = "Previously categorized merchant"
+            suggested_cat = cat_by_id.get(top_cat_id)
+            source = "history"
+            confidence = "high"
+            reason = "Learned from your past categorizations"
         else:
-            text = f"{tx.merchant_name} {tx.raw_description}".lower()
-            heuristics = [
-                (("market", "grocery", "foods", "mart"), "Groceries"),
-                (("cafe", "coffee", "grill", "bistro", "kitchen", "bakery"), "Dining & Coffee"),
-                (("air", "hotel", "resort", "flight"), "Travel & Flights"),
-                (("uber", "lyft", "shell", "exxon", "parking"), "Transport & Rideshare"),
-                (("pharmacy", "clinic", "hospital", "gym"), "Health & Fitness"),
-                (("swiggy", "zomato", "upi", "india"), "India Local & Family"),
-                (("amazon", "store", "shop"), "Shopping"),
-            ]
-            for words, cname in heuristics:
-                if any(w in text for w in words):
-                    suggested_cat = cat_by_name.get(cname.lower())
-                    break
+            suggested_cat = _match_heuristic_category(tx, cat_by_name)
 
         if suggested_cat:
             suggestions.append(
                 {
                     "transaction_id": str(tx.id),
-                    "merchant_name": tx.merchant_name,
+                    "merchant_name": g["merchant_name"],
+                    "raw_description": tx.raw_description,
                     "sample_amount": float(tx.amount),
                     "currency": tx.currency,
+                    "matching_count": g["matching_count"],
                     "suggested_category_id": str(suggested_cat.id),
                     "suggested_category_name": suggested_cat.name,
+                    "source": source,
+                    "confidence": confidence,
                     "reason": reason,
                 }
             )
@@ -340,6 +408,219 @@ def suggest_categories_for_uncategorized(db: Session, limit: int = 15) -> list[d
             break
 
     return suggestions
+
+
+def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
+    text = (raw_text or "").strip()
+    if not text:
+        return None
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip().startswith("```"):
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    try:
+        parsed = json.loads(text)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            try:
+                parsed = json.loads(text[start : end + 1])
+                return parsed if isinstance(parsed, dict) else None
+            except Exception:
+                return None
+    return None
+
+
+async def suggest_categories_with_ai(
+    db: Session,
+    *,
+    limit: int = 25,
+    use_llm: bool = True,
+) -> dict[str, Any]:
+    """Categorize uncategorized merchants 100% locally: learned history -> heuristics -> local Ollama LLM.
+
+    Sends only brand-new/unmatched merchants plus few-shot examples from the user's own past manual
+    mappings to local Ollama (zero internet required).
+    """
+    base_url, model = get_ollama_config(db)
+    categories, known_map, few_shot_examples, groups, total_uncat_txs = _collect_uncategorized_groups(db)
+    cat_by_id = {c.id: c for c in categories}
+    cat_by_name = {c.name.lower(): c for c in categories}
+    # Also support "Parent > Child" or "Parent › Child" lookups
+    cat_by_full: dict[str, Category] = {}
+    for c in categories:
+        if c.parent_id and c.parent_id in cat_by_id:
+            parent_name = cat_by_id[c.parent_id].name
+            cat_by_full[f"{parent_name} > {c.name}".lower()] = c
+            cat_by_full[f"{parent_name} › {c.name}".lower()] = c
+
+    suggestions: list[dict[str, Any]] = []
+    unmatched_groups: list[dict[str, Any]] = []
+
+    for g in groups:
+        if len(suggestions) + len(unmatched_groups) >= limit:
+            break
+        tx: Transaction = g["sample_tx"]
+        m_key = g["merchant_key"]
+
+        if m_key in known_map:
+            top_cat_id = max(known_map[m_key].items(), key=lambda x: x[1])[0]
+            cat = cat_by_id.get(top_cat_id)
+            if cat:
+                suggestions.append(
+                    {
+                        "transaction_id": str(tx.id),
+                        "merchant_name": g["merchant_name"],
+                        "raw_description": tx.raw_description,
+                        "sample_amount": float(tx.amount),
+                        "currency": tx.currency,
+                        "matching_count": g["matching_count"],
+                        "suggested_category_id": str(cat.id),
+                        "suggested_category_name": cat.name,
+                        "source": "history",
+                        "confidence": "high",
+                        "reason": "Learned from your past categorizations",
+                    }
+                )
+                continue
+
+        heur_cat = _match_heuristic_category(tx, cat_by_name)
+        if heur_cat:
+            suggestions.append(
+                {
+                    "transaction_id": str(tx.id),
+                    "merchant_name": g["merchant_name"],
+                    "raw_description": tx.raw_description,
+                    "sample_amount": float(tx.amount),
+                    "currency": tx.currency,
+                    "matching_count": g["matching_count"],
+                    "suggested_category_id": str(heur_cat.id),
+                    "suggested_category_name": heur_cat.name,
+                    "source": "heuristic",
+                    "confidence": "medium",
+                    "reason": "Keyword match",
+                }
+            )
+            continue
+
+        unmatched_groups.append(g)
+
+    ollama_used = False
+    ollama_error: str | None = None
+
+    if use_llm and unmatched_groups and categories:
+        allowed_categories = [
+            {
+                "name": c.name,
+                "group": c.group_name,
+                **({"parent": cat_by_id[c.parent_id].name} if c.parent_id and c.parent_id in cat_by_id else {}),
+            }
+            for c in categories
+        ]
+        merchant_batch = [
+            {
+                "merchant_name": g["merchant_name"],
+                "raw_description": (g["sample_tx"].raw_description or "")[:120],
+                "amount": float(g["sample_tx"].amount),
+                "currency": g["sample_tx"].currency,
+                "direction": "inflow" if Decimal(g["sample_tx"].amount) > 0 else "outflow",
+            }
+            for g in unmatched_groups[:20]
+        ]
+
+        examples_text = (
+            "\n".join(f'- "{m}" -> "{c}"' for m, c in few_shot_examples)
+            if few_shot_examples
+            else "None yet."
+        )
+        system_prompt = (
+            "You are NaaNidhi's offline transaction categorizer running locally. "
+            "Assign each uncategorized merchant to the single best matching category from the ALLOWED CATEGORIES list. "
+            "Follow the user's past manual categorization examples whenever similar. "
+            "You MUST choose an exact category `name` from ALLOWED CATEGORIES — never invent a new category name. "
+            "If a merchant is truly ambiguous or cryptic, still pick your closest guess and set confidence to \"low\". "
+            "Return strictly valid JSON with this schema:\n"
+            '{"suggestions": [{"merchant_name": "...", "category_name": "...", "confidence": "high|medium|low", "reason": "short 4-10 word explanation"}]}'
+        )
+        user_prompt = (
+            f"ALLOWED CATEGORIES:\n{json.dumps(allowed_categories)}\n\n"
+            f"USER'S PAST MANUAL MAPPINGS (learn from these):\n{examples_text}\n\n"
+            f"UNCATEGORIZED MERCHANTS TO CLASSIFY:\n{json.dumps(merchant_batch)}"
+        )
+
+        try:
+            async with httpx.AsyncClient(timeout=45.0) as client:
+                resp = await client.post(
+                    f"{base_url.rstrip('/')}/api/chat",
+                    json={
+                        "model": model,
+                        "stream": False,
+                        "format": "json",
+                        "options": {"temperature": 0.1},
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                    },
+                )
+                resp.raise_for_status()
+                raw_content = resp.json().get("message", {}).get("content", "")
+                parsed = _extract_json_object(raw_content)
+                ollama_used = True
+
+                group_by_key = {g["merchant_key"]: g for g in unmatched_groups}
+                seen_llm: set[str] = set()
+                for item in (parsed or {}).get("suggestions", []):
+                    if not isinstance(item, dict):
+                        continue
+                    m_name = str(item.get("merchant_name") or "").strip()
+                    c_name = str(item.get("category_name") or "").strip()
+                    if not m_name or not c_name:
+                        continue
+                    m_key = m_name.lower()
+                    g = group_by_key.get(m_key)
+                    if not g or m_key in seen_llm:
+                        continue
+                    cat = cat_by_name.get(c_name.lower()) or cat_by_full.get(c_name.lower())
+                    if not cat:
+                        continue
+                    seen_llm.add(m_key)
+                    conf = str(item.get("confidence") or "medium").strip().lower()
+                    if conf not in ("high", "medium", "low"):
+                        conf = "medium"
+                    reason = str(item.get("reason") or f"Suggested by local Ollama ({model})").strip()[:120]
+                    tx = g["sample_tx"]
+                    suggestions.append(
+                        {
+                            "transaction_id": str(tx.id),
+                            "merchant_name": g["merchant_name"],
+                            "raw_description": tx.raw_description,
+                            "sample_amount": float(tx.amount),
+                            "currency": tx.currency,
+                            "matching_count": g["matching_count"],
+                            "suggested_category_id": str(cat.id),
+                            "suggested_category_name": cat.name,
+                            "source": "ollama",
+                            "confidence": conf,
+                            "reason": reason,
+                        }
+                    )
+        except Exception as exc:
+            ollama_error = f"Local Ollama offline or busy ({exc.__class__.__name__}); showing learned & keyword matches only."
+
+    return {
+        "suggestions": suggestions[:limit],
+        "total_uncategorized_merchants": len(groups),
+        "total_uncategorized_transactions": total_uncat_txs,
+        "ollama_used": ollama_used,
+        "ollama_model": model,
+        "ollama_error": ollama_error,
+    }
 
 
 OLLAMA_TOOLS_SPEC = [

@@ -27,7 +27,11 @@ from app.services.fx import FxConverter, ensure_currency_registered
 from app.services.parsers import detect_and_parse
 from app.services.parsers.base import ParsedHolding, ParsedStatement, compute_import_hash
 from app.services.recurring import detect_recurring_series
-from app.services.rules_engine import apply_fallback_category_hints, apply_rules_to_transactions
+from app.services.rules_engine import (
+    apply_fallback_category_hints,
+    apply_learned_merchant_history,
+    apply_rules_to_transactions,
+)
 
 SUPPORTED_EXTENSIONS = {".csv", ".tsv", ".xlsx", ".xlsm", ".ofx", ".qfx", ".pdf"}
 VALID_ACCOUNT_TYPES = {"checking", "savings", "credit", "investment", "loan", "asset"}
@@ -467,8 +471,9 @@ def commit_statement(
 
     db.flush()
 
-    # Apply user rules first, then fallback keyword/bank-category hints
+    # Apply user rules first, then learned merchant history, then fallback keyword hints
     apply_rules_to_transactions(db, new_txs)
+    apply_learned_merchant_history(db, new_txs)
     for idx, tx in enumerate(new_txs):
         # Find original suggested category if any
         apply_fallback_category_hints(db, tx)

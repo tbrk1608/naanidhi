@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import uuid
+from collections import Counter, defaultdict
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import asc, select
+from sqlalchemy import asc, func, select
 from sqlalchemy.orm import Session
 
 from app.models import Category, Rule, Transaction
@@ -175,4 +176,129 @@ def preview_rule_matches(db: Session, conditions: dict[str, Any], limit: int = 2
             }
             for tx in matches[:limit]
         ],
+    }
+
+
+def apply_learned_merchant_history(db: Session, transactions: list[Transaction]) -> int:
+    """Categorize uncategorized transactions using past manual/historical categorizations of the same merchant."""
+    uncat = [tx for tx in transactions if tx.category_id is None and not tx.is_transfer]
+    if not uncat:
+        return 0
+
+    exclude_ids = {tx.id for tx in transactions if tx.id is not None}
+    history_counts: dict[str, Counter[uuid.UUID]] = defaultdict(Counter)
+    rows = db.execute(
+        select(Transaction.id, Transaction.merchant_name, Transaction.category_id).where(
+            Transaction.category_id.is_not(None)
+        )
+    ).all()
+    for tx_id, merchant_name, cat_id in rows:
+        if tx_id in exclude_ids or not merchant_name or cat_id is None:
+            continue
+        key = merchant_name.strip().lower()
+        if key:
+            history_counts[key][cat_id] += 1
+
+    if not history_counts:
+        return 0
+
+    cat_by_id = {c.id: c for c in db.scalars(select(Category)).all()}
+    matched = 0
+    for tx in uncat:
+        key = (tx.merchant_name or "").strip().lower()
+        counts = history_counts.get(key)
+        if not counts:
+            continue
+        top_cat_id = counts.most_common(1)[0][0]
+        cat = cat_by_id.get(top_cat_id)
+        if not cat:
+            continue
+        tx.category_id = cat.id
+        if cat.group_name == "Transfer":
+            tx.is_transfer = True
+        matched += 1
+    return matched
+
+
+def upsert_learned_merchant_rule(
+    db: Session,
+    *,
+    merchant_name: str,
+    category_id: uuid.UUID,
+    apply_to_existing: bool = True,
+    save_rule: bool = True,
+    only_uncategorized: bool = False,
+) -> dict[str, Any]:
+    """Save or update a merchant -> category rule and optionally apply it to matching transactions."""
+    clean_merchant = (merchant_name or "").strip()
+    if not clean_merchant:
+        raise ValueError("Merchant name is required.")
+
+    cat = db.get(Category, category_id)
+    if not cat:
+        raise ValueError("Category not found.")
+
+    rule_id: str | None = None
+    rule_action = "none"
+
+    if save_rule:
+        merchant_low = clean_merchant.lower()
+        existing_rule = None
+        for r in db.scalars(select(Rule).order_by(asc(Rule.priority), asc(Rule.created_at))).all():
+            cond = r.conditions or {}
+            # Match a simple single-condition merchant_contains rule for the same merchant
+            if (
+                set(cond.keys()) == {"merchant_contains"}
+                and str(cond.get("merchant_contains") or "").strip().lower() == merchant_low
+            ):
+                existing_rule = r
+                break
+
+        new_actions: dict[str, Any] = {"category_id": str(cat.id)}
+        if cat.group_name == "Transfer":
+            new_actions["is_transfer"] = True
+
+        if existing_rule:
+            existing_rule.name = f"{clean_merchant} -> {cat.name}"[:120]
+            existing_rule.actions = {**(existing_rule.actions or {}), **new_actions}
+            existing_rule.enabled = True
+            rule_id = str(existing_rule.id)
+            rule_action = "updated"
+        else:
+            rule = Rule(
+                name=f"{clean_merchant} -> {cat.name}"[:120],
+                priority=75,
+                conditions={"merchant_contains": clean_merchant},
+                actions=new_actions,
+                enabled=True,
+            )
+            db.add(rule)
+            db.flush()
+            rule_id = str(rule.id)
+            rule_action = "created"
+
+    updated_count = 0
+    if apply_to_existing:
+        stmt = select(Transaction).where(func.lower(Transaction.merchant_name) == clean_merchant.lower())
+        if only_uncategorized:
+            stmt = stmt.where(Transaction.category_id.is_(None), Transaction.is_transfer.is_(False))
+        matching_txs = list(db.scalars(stmt).all())
+        for tx in matching_txs:
+            changed = False
+            if tx.category_id != cat.id:
+                tx.category_id = cat.id
+                changed = True
+            if cat.group_name == "Transfer" and not tx.is_transfer:
+                tx.is_transfer = True
+                changed = True
+            if changed:
+                updated_count += 1
+
+    return {
+        "merchant_name": clean_merchant,
+        "category_id": str(cat.id),
+        "category_name": cat.name,
+        "updated_count": updated_count,
+        "rule_id": rule_id,
+        "rule_action": rule_action,
     }
