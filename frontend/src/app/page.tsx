@@ -57,7 +57,7 @@ const NAV_ITEMS = [
   { id: "settings", label: "Settings", icon: Settings },
 ] as const;
 
-export default function VaultFlowApp() {
+export default function NaaNidhiApp() {
   const [auth, setAuth] = useState<{ passphrase_enabled: boolean; authenticated: boolean; demo_mode: boolean } | null>(
     null
   );
@@ -158,7 +158,7 @@ export default function VaultFlowApp() {
   }
 
   if (!auth) {
-    return <div className="min-h-screen flex items-center justify-center text-sm">Loading VaultFlow...</div>;
+    return <div className="min-h-screen flex items-center justify-center text-sm">Loading NaaNidhi...</div>;
   }
 
   if (!auth.authenticated) {
@@ -176,14 +176,13 @@ export default function VaultFlowApp() {
       >
         <div className="px-5 py-5 flex items-center justify-between border-b" style={{ borderColor: "var(--vf-border)" }}>
           <div className="flex items-center gap-2.5">
-            <div
-              className="w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm"
-              style={{ backgroundColor: "var(--vf-brand)", color: "#ffffff" }}
-            >
-              V
-            </div>
+            <img
+              src="/logo-128.png"
+              alt="NaaNidhi logo"
+              className="w-8 h-8 rounded-lg shrink-0"
+            />
             <div>
-              <div className="font-semibold text-sm tracking-tight leading-tight">VaultFlow</div>
+              <div className="font-semibold text-sm tracking-tight leading-tight">NaaNidhi</div>
               <div className="text-[11px]" style={{ color: "var(--vf-ink-muted)" }}>
                 100% Local · Offline
               </div>

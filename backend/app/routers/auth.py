@@ -55,7 +55,7 @@ def require_unlocked(
 
 @router.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok", "service": "vaultflow-backend"}
+    return {"status": "ok", "service": "naanidhi-backend"}
 
 
 @router.get("/auth/status", response_model=AuthStatusOut)

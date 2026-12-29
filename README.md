@@ -1,6 +1,10 @@
-# VaultFlow — Private, 100% Offline Monarch Money Alternative
+<p align="center">
+  <img src="frontend/public/logo.png" alt="NaaNidhi logo" width="96" height="96" />
+</p>
 
-A **\$0, zero-aggregator, Docker-hosted** personal finance platform that runs strictly on your own computer (`127.0.0.1`). No Plaid, no cloud SaaS, no email credentials, and no outbound financial traffic.
+<h1 align="center">NaaNidhi — Private, 100% Offline Personal Finance</h1>
+
+A **\$0, zero-aggregator, Docker-hosted** personal finance platform (*NaaNidhi* = "My Wealth") that runs strictly on your own computer (`127.0.0.1`). No Plaid, no cloud SaaS, no email credentials, and no outbound financial traffic.
 
 Track **any bank, brokerage, or credit card worldwide** in **any currency** — using universal CSV/Excel/OFX/PDF imports with reusable column-mapping templates, plus built-in specialized presets for **Chase, American Express, Capital One, Discover, Marcus by Goldman Sachs, Wealthfront, Fidelity, and IDFC First Bank**.
 
@@ -32,7 +36,7 @@ docker compose up --build -d
 # http://127.0.0.1:3000
 ```
 
-By default, VaultFlow loads a realistic **6-month multi-bank demo dataset (`USD` + `INR`)** so you can explore every screen right away. When you're ready for your real accounts, go to **Settings → Clear Demo Data & Start Fresh** — your institutions, categories, saved rules, and offline FX rates stay preserved.
+By default, NaaNidhi loads a realistic **6-month multi-bank demo dataset (`USD` + `INR`)** so you can explore every screen right away. When you're ready for your real accounts, go to **Settings → Clear Demo Data & Start Fresh** — your institutions, categories, saved rules, and offline FX rates stay preserved.
 
 ---
 
@@ -67,7 +71,7 @@ Overlapping statement exports are deduplicated via deterministic `import_hash` f
 
 ## Local AI Insights (Ollama — 100% Private, \$0)
 
-VaultFlow's **Ask AI** tab uses deterministic backend SQL tool-calling so the LLM **never invents or hallucinates your numbers** — and works even offline without Ollama via its deterministic local fallback engine.
+NaaNidhi's **Ask AI** tab uses deterministic backend SQL tool-calling so the LLM **never invents or hallucinates your numbers** — and works even offline without Ollama via its deterministic local fallback engine.
 
 ### Option A: Use Ollama on Your Host Computer (Recommended for Mac Apple Silicon / GPU)
 ```bash

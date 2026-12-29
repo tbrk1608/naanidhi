@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "VaultFlow — Private Local Personal Finance",
+  title: "NaaNidhi — Private Local Personal Finance",
   description:
-    "100% offline, private, self-hosted personal finance tracker for US and India accounts with budgeting, net worth, recurring bills, and local Ollama AI insights.",
+    "100% offline, private, self-hosted personal finance tracker with custom currencies, universal bank imports, budgeting, net worth, investments, and local Ollama AI insights.",
 };
 
 export default function RootLayout({

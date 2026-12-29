@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { Lock, ShieldCheck } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
 import { api } from "@/lib/api";
 
 interface AuthGateProps {
@@ -31,14 +31,13 @@ export function AuthGate({ onUnlocked }: AuthGateProps) {
     <div className="min-h-screen flex items-center justify-center p-6">
       <div className="vf-card w-full max-w-md p-8">
         <div className="flex items-center gap-3 mb-6">
-          <div
-            className="w-10 h-10 rounded-xl flex items-center justify-center"
-            style={{ backgroundColor: "var(--vf-brand-soft)", color: "var(--vf-brand)" }}
-          >
-            <Lock className="w-5 h-5" />
-          </div>
+          <img
+            src="/logo-128.png"
+            alt="NaaNidhi logo"
+            className="w-10 h-10 rounded-xl shrink-0"
+          />
           <div>
-            <h1 className="text-lg font-semibold tracking-tight">VaultFlow</h1>
+            <h1 className="text-lg font-semibold tracking-tight">NaaNidhi</h1>
             <p className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
               Private Local Personal Finance
             </p>

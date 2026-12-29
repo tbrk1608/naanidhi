@@ -490,7 +490,7 @@ def _deterministic_offline_answer(
         )
 
     reply += (
-        "\n\n*(Answered using VaultFlow's exact local analytics engine. Start Ollama on your computer "
+        "\n\n*(Answered using NaaNidhi's exact local analytics engine. Start Ollama on your computer "
         "for full conversational LLM analysis over these same deterministic numbers.)*"
     )
     return reply, used_tools
@@ -511,7 +511,7 @@ async def ask_local_ai(
     db.commit()
 
     system_prompt = (
-        "You are VaultFlow, a private, 100% local personal finance assistant. "
+        "You are NaaNidhi, a private, 100% local personal finance assistant. "
         f"The user's active display currency is {display_currency}. "
         "ALWAYS call the provided financial tools to get exact figures — NEVER invent or guess dollar or rupee amounts. "
         "Keep answers concise, clear, and actionable, citing exact numbers returned by the tools."

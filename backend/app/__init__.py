@@ -1,1 +1,1 @@
-"""VaultFlow local personal finance backend."""
+"""NaaNidhi local personal finance backend."""

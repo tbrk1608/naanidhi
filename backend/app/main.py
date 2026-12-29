@@ -36,7 +36,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="VaultFlow — Private Local Finance API",
+    title="NaaNidhi — Private Local Finance API",
     version="1.0.0",
     lifespan=lifespan,
 )

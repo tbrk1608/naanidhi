@@ -20,7 +20,7 @@ class AmexParser(BaseStatementParser):
     """Parses American Express CSV and Excel (.xlsx) activity exports.
 
     Note: Amex card exports list charges as positive numbers and payments/credits as negative,
-    so we normalize to VaultFlow's universal convention (negative = spend, positive = credit/payment).
+    so we normalize to NaaNidhi's universal convention (negative = spend, positive = credit/payment).
     """
 
     name = "amex"

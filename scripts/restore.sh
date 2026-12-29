@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Restores a VaultFlow AES-256 encrypted PostgreSQL backup created by backup.sh.
+# Restores a NaaNidhi AES-256 encrypted PostgreSQL backup created by backup.sh.
 # Usage: ./scripts/restore.sh backups/vaultflow_YYYYMMDD_HHMMSS.sql.gz.enc
 
 if [ $# -lt 1 ]; then

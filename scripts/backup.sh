@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Creates an AES-256 encrypted local backup of your VaultFlow PostgreSQL database.
+# Creates an AES-256 encrypted local backup of your NaaNidhi PostgreSQL database.
 # Usage: ./scripts/backup.sh
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
