@@ -28,6 +28,23 @@ class PassphraseChangeIn(BaseModel):
     new_passphrase: str | None = Field(default=None, max_length=128)
 
 
+class CurrencyItem(BaseModel):
+    code: str = Field(min_length=3, max_length=3)
+    name: str = ""
+    symbol: str = ""
+    is_default: bool = False
+    latest_rate_from_usd: Decimal | None = None
+    latest_rate_date: date | None = None
+
+
+class CurrencyUpsert(BaseModel):
+    code: str = Field(min_length=3, max_length=3)
+    name: str = Field(default="", max_length=60)
+    symbol: str = Field(default="", max_length=8)
+    rate_from_usd: Decimal | None = Field(default=None, gt=0)
+    rate_date: date | None = None
+
+
 class AppConfigOut(BaseModel):
     display_currency: str
     ollama_base_url: str
@@ -35,6 +52,7 @@ class AppConfigOut(BaseModel):
     usd_to_inr_rate: Decimal
     imports_dir: str
     demo_mode: bool
+    currencies: list[CurrencyItem] = Field(default_factory=list)
 
 
 class AppConfigUpdate(BaseModel):

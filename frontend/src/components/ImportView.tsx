@@ -3,15 +3,17 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Bookmark,
   CheckCircle2,
   FileSpreadsheet,
   FolderOpen,
   RotateCcw,
   Sliders,
+  Trash2,
   Upload,
   X,
 } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, CurrencyItem } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
 
 const ACCOUNT_TYPE_OPTIONS = [
@@ -23,10 +25,22 @@ const ACCOUNT_TYPE_OPTIONS = [
   { value: "asset", label: "Asset" },
 ];
 
+function isTabularFilename(name: string): boolean {
+  const lower = name.toLowerCase();
+  return (
+    lower.endsWith(".csv") ||
+    lower.endsWith(".tsv") ||
+    lower.endsWith(".txt") ||
+    lower.endsWith(".xlsx") ||
+    lower.endsWith(".xlsm")
+  );
+}
+
 function parseCsvLine(line: string): string[] {
   const out: string[] = [];
   let cur = "";
   let inQuotes = false;
+  const delim = line.includes(";") && !line.includes(",") ? ";" : line.includes("\t") && !line.includes(",") ? "\t" : ",";
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
     if (ch === '"') {
@@ -36,7 +50,7 @@ function parseCsvLine(line: string): string[] {
       } else {
         inQuotes = !inQuotes;
       }
-    } else if (ch === "," && !inQuotes) {
+    } else if (ch === delim && !inQuotes) {
       out.push(cur.trim());
       cur = "";
     } else {
@@ -47,7 +61,7 @@ function parseCsvLine(line: string): string[] {
   return out;
 }
 
-async function extractCsvHeaders(file: File): Promise<string[]> {
+async function extractLocalCsvHeaders(file: File): Promise<string[]> {
   try {
     const slice = await file.slice(0, 16384).text();
     const cleaned = slice.replace(/^\uFEFF/, "");
@@ -64,13 +78,44 @@ async function extractCsvHeaders(file: File): Promise<string[]> {
   return [];
 }
 
-export function ImportView({ onImported }: { onImported: () => void }) {
+async function extractFileHeaders(file: File): Promise<string[]> {
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith(".xlsx") || lower.endsWith(".xlsm")) {
+    try {
+      const res = await api.inspectImportHeaders(file);
+      return res.headers || [];
+    } catch {
+      return [];
+    }
+  }
+  if (lower.endsWith(".csv") || lower.endsWith(".tsv") || lower.endsWith(".txt")) {
+    return extractLocalCsvHeaders(file);
+  }
+  return [];
+}
+
+export function ImportView({
+  onImported,
+  currencies,
+}: {
+  onImported: () => void;
+  currencies?: CurrencyItem[];
+}) {
+  const currencyOptions: Array<{ code: string; symbol: string }> =
+    currencies && currencies.length > 0
+      ? currencies
+      : [
+          { code: "USD", symbol: "$" },
+          { code: "INR", symbol: "₹" },
+        ];
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [previews, setPreviews] = useState<any[]>([]);
   const [errors, setErrors] = useState<any[]>([]);
   const [localCsvHeaders, setLocalCsvHeaders] = useState<string[]>([]);
   const [accounts, setAccounts] = useState<any[]>([]);
+  const [templates, setTemplates] = useState<any[]>([]);
   const [batches, setBatches] = useState<any[]>([]);
   const [watched, setWatched] = useState<any>({ imports_dir: "/data/imports", files: [] });
   const [selectedAccountId, setSelectedAccountId] = useState("");
@@ -80,6 +125,8 @@ export function ImportView({ onImported }: { onImported: () => void }) {
   const [accountIdOverrides, setAccountIdOverrides] = useState<Record<string, string>>({});
   const [forcedPreset, setForcedPreset] = useState("auto");
   const [useCustomCsv, setUseCustomCsv] = useState(false);
+  const [templateName, setTemplateName] = useState("");
+  const [templateMsg, setTemplateMsg] = useState<string | null>(null);
   const [customMap, setCustomMap] = useState({
     date_col: "",
     description_col: "",
@@ -95,14 +142,16 @@ export function ImportView({ onImported }: { onImported: () => void }) {
   const [commitResult, setCommitResult] = useState<any[] | null>(null);
 
   async function loadMeta() {
-    const [accts, batchList, watchData] = await Promise.all([
+    const [accts, batchList, watchData, tplList] = await Promise.all([
       api.listAccounts("USD", "ALL"),
       api.listBatches(),
       api.scanWatchedFolder(),
+      api.listTemplates(),
     ]);
     setAccounts(accts);
     setBatches(batchList);
     setWatched(watchData);
+    setTemplates(tplList);
   }
 
   useEffect(() => {
@@ -115,6 +164,50 @@ export function ImportView({ onImported }: { onImported: () => void }) {
       m.institution_name = newAccountName.trim();
     }
     return m;
+  }
+
+  async function handleSaveTemplate() {
+    const trimmed = templateName.trim();
+    if (!trimmed) return;
+    if (!customMap.date_col || !customMap.description_col || (!customMap.amount_col && !customMap.debit_col && !customMap.credit_col)) {
+      setTemplateMsg("Select Date, Description, and Amount (or Debit/Credit) columns before saving a template.");
+      return;
+    }
+    try {
+      await api.saveTemplate({
+        name: trimmed,
+        mapping: buildCustomMappingPayload(),
+      });
+      setTemplateName("");
+      setTemplateMsg(`Saved reusable template "${trimmed}". Future files with these columns will auto-match!`);
+      await loadMeta();
+    } catch (err) {
+      setTemplateMsg(err instanceof Error ? err.message : "Unable to save mapping template.");
+    }
+  }
+
+  function applySavedTemplate(tpl: any) {
+    const m = tpl?.mapping || {};
+    const nextMap = {
+      date_col: m.date_col || "",
+      description_col: m.description_col || "",
+      amount_col: m.amount_col || "",
+      debit_col: m.debit_col || "",
+      credit_col: m.credit_col || "",
+      balance_col: m.balance_col || "",
+      invert_sign: Boolean(m.invert_sign),
+      dayfirst: Boolean(m.dayfirst),
+      currency: m.currency || "USD",
+    };
+    setCustomMap(nextMap);
+    if (m.institution_name && !newAccountName) {
+      setNewAccountName(m.institution_name);
+    }
+    setTemplateMsg(`Loaded template "${tpl.name}".`);
+    if (selectedFiles.length === 1) {
+      setUseCustomCsv(true);
+      runPreview(selectedFiles, "auto", nextMap);
+    }
   }
 
   async function runPreview(
@@ -158,13 +251,13 @@ export function ImportView({ onImported }: { onImported: () => void }) {
         files.length === 1 &&
         nextPreviews.length === 0 &&
         nextErrors.length > 0 &&
-        files[0].name.toLowerCase().endsWith(".csv")
+        isTabularFilename(files[0].name)
       ) {
         setUseCustomCsv(true);
       }
     } catch (err) {
       setErrors([{ filename: "Upload", error: err instanceof Error ? err.message : "Preview failed" }]);
-      if (files.length === 1 && files[0].name.toLowerCase().endsWith(".csv")) {
+      if (files.length === 1 && isTabularFilename(files[0].name)) {
         setUseCustomCsv(true);
       }
     } finally {
@@ -204,6 +297,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
       setForcedPreset("auto");
       setAccountTypeOverrides({});
       setAccountIdOverrides({});
+      setTemplateMsg(null);
       await loadMeta();
       onImported();
     } catch (err) {
@@ -229,9 +323,10 @@ export function ImportView({ onImported }: { onImported: () => void }) {
     setAccountIdOverrides({});
     setForcedPreset("auto");
     setUseCustomCsv(false);
+    setTemplateMsg(null);
     setLocalCsvHeaders([]);
-    if (arr.length === 1 && arr[0].name.toLowerCase().endsWith(".csv")) {
-      const headers = await extractCsvHeaders(arr[0]);
+    if (arr.length === 1 && isTabularFilename(arr[0].name)) {
+      const headers = await extractFileHeaders(arr[0]);
       setLocalCsvHeaders(headers);
     }
     await runPreview(arr, "auto", undefined, {}, {});
@@ -263,7 +358,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
           ref={fileInputRef}
           type="file"
           multiple
-          accept=".csv,.xlsx,.ofx,.qfx,.pdf"
+          accept=".csv,.tsv,.xlsx,.xlsm,.ofx,.qfx,.pdf"
           className="hidden"
           onChange={(e) => handleFilesChosen(e.target.files)}
         />
@@ -274,10 +369,10 @@ export function ImportView({ onImported }: { onImported: () => void }) {
           <Upload className="w-6 h-6" />
         </div>
         <h2 className="text-base font-semibold tracking-tight">
-          Drop bank statements here — all 8 institutions supported at once
+          Drop statements from any bank — CSV, Excel, OFX/QFX, or PDF
         </h2>
-        <p className="text-xs max-w-xl mx-auto mt-1.5 mb-5" style={{ color: "var(--vf-ink-muted)" }}>
-          Auto-detects Chase, Amex (CSV/XLSX), Capital One, Discover, Marcus (CSV/PDF), Wealthfront, Fidelity (Activity &amp; Positions), IDFC First India (XLSX/CSV/PDF), plus OFX/QFX and custom CSVs. 100% parsed locally inside Docker.
+        <p className="text-xs max-w-2xl mx-auto mt-1.5 mb-5" style={{ color: "var(--vf-ink-muted)" }}>
+          Works universally with any bank using auto-detected CSV/Excel/PDF parsing and saved mapping templates, plus specialized presets for Chase, Amex, Capital One, Discover, Marcus, Wealthfront, Fidelity (Activity &amp; Positions), and IDFC First. 100% parsed locally inside Docker.
         </p>
         <button
           onClick={() => fileInputRef.current?.click()}
@@ -407,7 +502,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium mb-1">Bank Parser Preset</label>
+              <label className="block text-xs font-medium mb-1">Parser Preset</label>
               <select
                 className="vf-input w-full text-xs"
                 value={forcedPreset}
@@ -416,16 +511,28 @@ export function ImportView({ onImported }: { onImported: () => void }) {
                   runPreview(selectedFiles, e.target.value);
                 }}
               >
-                <option value="auto">Auto-detect</option>
-                <option value="chase">Chase (CSV/PDF)</option>
-                <option value="amex">American Express (CSV/XLSX/PDF)</option>
-                <option value="capital_one">Capital One (CSV/PDF)</option>
-                <option value="discover">Discover (CSV/PDF)</option>
-                <option value="marcus">Marcus (CSV/PDF)</option>
-                <option value="wealthfront">Wealthfront (CSV/PDF)</option>
-                <option value="fidelity">Fidelity (Activity/Positions CSV)</option>
-                <option value="idfc_first">IDFC First India (XLSX/CSV/PDF)</option>
-                <option value="ofx_qfx">OFX / QFX</option>
+                <option value="auto">Auto-detect (All Banks &amp; Generic)</option>
+                <option value="generic">Universal Generic Parser (Any Bank CSV/Excel/PDF)</option>
+                {templates.length > 0 && (
+                  <optgroup label="Saved Mapping Templates">
+                    {templates.map((t) => (
+                      <option key={t.id} value={`template:${t.id}`}>
+                        Template: {t.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <optgroup label="Specialized Bank Presets">
+                  <option value="chase">Chase (CSV/PDF)</option>
+                  <option value="amex">American Express (CSV/XLSX/PDF)</option>
+                  <option value="capital_one">Capital One (CSV/PDF)</option>
+                  <option value="discover">Discover (CSV/PDF)</option>
+                  <option value="marcus">Marcus (CSV/PDF)</option>
+                  <option value="wealthfront">Wealthfront (CSV/PDF)</option>
+                  <option value="fidelity">Fidelity (Activity/Positions CSV)</option>
+                  <option value="idfc_first">IDFC First India (XLSX/CSV/PDF)</option>
+                  <option value="ofx_qfx">OFX / QFX</option>
+                </optgroup>
               </select>
             </div>
             {singleHeaders.length > 0 && (
@@ -436,7 +543,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
                   className="vf-btn-secondary text-xs w-full"
                 >
                   <Sliders className="w-3.5 h-3.5" />
-                  {useCustomCsv ? "Hide Custom CSV Mapper" : "Custom CSV Column Mapper"}
+                  {useCustomCsv ? "Hide Column Mapper" : "Custom CSV / Excel Mapper"}
                 </button>
               </div>
             )}
@@ -444,13 +551,49 @@ export function ImportView({ onImported }: { onImported: () => void }) {
 
           {useCustomCsv && singleHeaders.length > 0 && (
             <div className="space-y-3 pt-2 border-t" style={{ borderColor: "var(--vf-border)" }}>
+              {/* Saved Mapping Templates Bar */}
+              {templates.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-medium flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
+                    <Bookmark className="w-3.5 h-3.5" /> Saved Templates:
+                  </span>
+                  {templates.map((tpl) => (
+                    <div
+                      key={tpl.id}
+                      className="inline-flex items-center gap-1 rounded-lg border px-2 py-1"
+                      style={{ borderColor: "var(--vf-border)", backgroundColor: "var(--vf-surface-subtle)" }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => applySavedTemplate(tpl)}
+                        className="font-medium hover:underline cursor-pointer"
+                      >
+                        {tpl.name}
+                      </button>
+                      <button
+                        type="button"
+                        title={`Delete template "${tpl.name}"`}
+                        onClick={async () => {
+                          await api.deleteTemplate(tpl.id);
+                          await loadMeta();
+                        }}
+                        className="p-0.5 hover:opacity-75 cursor-pointer"
+                        style={{ color: "var(--vf-ink-muted)" }}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
                 {!selectedAccountId && (
                   <div className="md:col-span-2">
                     <label className="block text-[11px] font-medium mb-1">New Account Name (optional)</label>
                     <input
                       className="vf-input w-full text-xs"
-                      placeholder="e.g. IDFC First Savings or HDFC Card"
+                      placeholder="e.g. HDFC Savings, Revolut EUR, or BoA Checking"
                       value={newAccountName}
                       onChange={(e) => setNewAccountName(e.target.value)}
                     />
@@ -463,8 +606,11 @@ export function ImportView({ onImported }: { onImported: () => void }) {
                     value={customMap.currency}
                     onChange={(e) => setCustomMap({ ...customMap, currency: e.target.value })}
                   >
-                    <option value="USD">USD ($)</option>
-                    <option value="INR">INR (₹)</option>
+                    {currencyOptions.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.code} ({c.symbol})
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -521,6 +667,32 @@ export function ImportView({ onImported }: { onImported: () => void }) {
                 </button>
               </div>
               </div>
+
+              {/* Save as Reusable Template */}
+              <div
+                className="flex flex-wrap items-center gap-2 pt-2 border-t text-xs"
+                style={{ borderColor: "var(--vf-border)" }}
+              >
+                <input
+                  className="vf-input text-xs flex-1 min-w-[200px]"
+                  placeholder="Save this mapping as a reusable template (e.g. HDFC Savings XLSX)"
+                  value={templateName}
+                  onChange={(e) => setTemplateName(e.target.value)}
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveTemplate}
+                  disabled={!templateName.trim()}
+                  className="vf-btn-secondary text-xs disabled:opacity-40"
+                >
+                  <Bookmark className="w-3.5 h-3.5" /> Save Template
+                </button>
+              </div>
+              {templateMsg && (
+                <div className="text-[11px]" style={{ color: "var(--vf-brand)" }}>
+                  {templateMsg}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -823,8 +995,8 @@ export function ImportView({ onImported }: { onImported: () => void }) {
                           setSnapshotDate("");
                           setAccountTypeOverrides({});
                           setForcedPreset("auto");
-                          if (f.filename.toLowerCase().endsWith(".csv")) {
-                            const headers = await extractCsvHeaders(watchedFile);
+                          if (isTabularFilename(f.filename)) {
+                            const headers = await extractFileHeaders(watchedFile);
                             setLocalCsvHeaders(headers);
                             setUseCustomCsv(true);
                           } else {

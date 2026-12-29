@@ -17,18 +17,19 @@ from app.models import (
     Account,
     BalanceSnapshot,
     Category,
+    CsvTemplate,
     ImportBatch,
     Institution,
     InvestmentHolding,
     Transaction,
 )
-from app.services.fx import FxConverter
+from app.services.fx import FxConverter, ensure_currency_registered
 from app.services.parsers import detect_and_parse
 from app.services.parsers.base import ParsedHolding, ParsedStatement, compute_import_hash
 from app.services.recurring import detect_recurring_series
 from app.services.rules_engine import apply_fallback_category_hints, apply_rules_to_transactions
 
-SUPPORTED_EXTENSIONS = {".csv", ".xlsx", ".ofx", ".qfx", ".pdf"}
+SUPPORTED_EXTENSIONS = {".csv", ".tsv", ".xlsx", ".xlsm", ".ofx", ".qfx", ".pdf"}
 VALID_ACCOUNT_TYPES = {"checking", "savings", "credit", "investment", "loan", "asset"}
 REMITTANCE_KEYWORDS = ("wise", "remitly", "xoom", "remittance", "swift", "wire", "nre", "nro")
 
@@ -127,11 +128,13 @@ def preview_statement(
         )
     )
 
+    saved_templates = list(db.scalars(select(CsvTemplate)).all())
     stmt, confidence, csv_headers = detect_and_parse(
         filename=filename,
         content=content,
         forced_preset=forced_preset,
         custom_mapping=custom_mapping,
+        saved_templates=saved_templates,
     )
     if snapshot_date_override is not None:
         stmt.balance_date = snapshot_date_override
@@ -365,12 +368,18 @@ def commit_statement(
     account_type_override: str | None = None,
 ) -> dict[str, Any]:
     file_sha = hashlib.sha256(content).hexdigest()
+    saved_templates = list(db.scalars(select(CsvTemplate)).all())
     stmt, _, _ = detect_and_parse(
         filename=filename,
         content=content,
         forced_preset=forced_preset,
         custom_mapping=custom_mapping,
+        saved_templates=saved_templates,
     )
+    try:
+        ensure_currency_registered(db, stmt.currency)
+    except ValueError:
+        pass
     if snapshot_date_override is not None:
         stmt.balance_date = snapshot_date_override
     norm_type = _normalize_account_type(account_type_override)

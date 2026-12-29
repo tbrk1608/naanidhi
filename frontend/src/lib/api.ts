@@ -1,5 +1,14 @@
-export type DisplayCurrency = "USD" | "INR";
-export type RegionFilter = "ALL" | "USD" | "INR";
+export type DisplayCurrency = string;
+export type RegionFilter = string;
+
+export interface CurrencyItem {
+  code: string;
+  name: string;
+  symbol: string;
+  is_default: boolean;
+  latest_rate_from_usd: string | number | null;
+  latest_rate_date: string | null;
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {};
@@ -121,6 +130,8 @@ export const api = {
   listTemplates: () => request<any[]>("/api/institutions/templates"),
   saveTemplate: (body: any) =>
     request<any>("/api/institutions/templates", { method: "POST", body: JSON.stringify(body) }),
+  deleteTemplate: (id: string) =>
+    request<any>(`/api/institutions/templates/${id}`, { method: "DELETE" }),
 
   listAccounts: (displayCurrency: DisplayCurrency, currencyFilter: RegionFilter) =>
     request<any[]>(
@@ -234,6 +245,14 @@ export const api = {
     }),
 
   // Imports
+  inspectImportHeaders: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return request<{ filename: string; headers: string[] }>("/api/imports/inspect-headers", {
+      method: "POST",
+      body: fd,
+    });
+  },
   previewImports: (formData: FormData) =>
     request<any>("/api/imports/preview", { method: "POST", body: formData }),
   commitImports: (formData: FormData) =>
@@ -264,7 +283,17 @@ export const api = {
   listBatches: () => request<any[]>("/api/imports/batches"),
   rollbackBatch: (id: string) => request<any>(`/api/imports/batches/${id}/rollback`, { method: "POST" }),
 
-  // FX Rates
+  // Currencies & FX Rates
+  listCurrencies: () => request<CurrencyItem[]>("/api/fx/currencies"),
+  upsertCurrency: (body: {
+    code: string;
+    name?: string;
+    symbol?: string;
+    rate_from_usd?: string | number | null;
+    rate_date?: string | null;
+  }) => request<CurrencyItem>("/api/fx/currencies", { method: "PUT", body: JSON.stringify(body) }),
+  deleteCurrency: (code: string) =>
+    request<{ deleted: boolean }>(`/api/fx/currencies/${encodeURIComponent(code)}`, { method: "DELETE" }),
   listFxRates: () => request<any[]>("/api/fx"),
   upsertFxRate: (body: any) => request<any>("/api/fx", { method: "PUT", body: JSON.stringify(body) }),
   deleteFxRate: (id: string) => request<any>(`/api/fx/${id}`, { method: "DELETE" }),

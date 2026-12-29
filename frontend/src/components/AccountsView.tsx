@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Building2, CreditCard, Landmark, Merge, Pencil, Plus, Trash2, TrendingUp } from "lucide-react";
-import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
+import { api, CurrencyItem, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
 import { InfoTooltip } from "@/components/InfoTooltip";
 import { DateRangeControl, DateRangeValue } from "@/components/DateRangeControl";
@@ -11,6 +11,7 @@ import { DateRangeControl, DateRangeValue } from "@/components/DateRangeControl"
 interface AccountsViewProps {
   displayCurrency: DisplayCurrency;
   regionFilter: RegionFilter;
+  currencies?: CurrencyItem[];
 }
 
 const ACCOUNTS_RANGE_PRESETS = [
@@ -28,7 +29,14 @@ const GROUP_META: Record<string, { label: string; types: string[]; icon: any }> 
   other: { label: "Loans & Assets", types: ["loan", "asset"], icon: Building2 },
 };
 
-export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProps) {
+export function AccountsView({ displayCurrency, regionFilter, currencies }: AccountsViewProps) {
+  const currencyOptions: Array<{ code: string; symbol: string }> =
+    currencies && currencies.length > 0
+      ? currencies
+      : [
+          { code: "USD", symbol: "$" },
+          { code: "INR", symbol: "₹" },
+        ];
   const [accounts, setAccounts] = useState<any[]>([]);
   const [institutions, setInstitutions] = useState<any[]>([]);
   const [nw, setNw] = useState<any>(null);
@@ -504,8 +512,11 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
                     value={newAcc.currency}
                     onChange={(e) => setNewAcc({ ...newAcc, currency: e.target.value })}
                   >
-                    <option value="USD">USD ($)</option>
-                    <option value="INR">INR (₹)</option>
+                    {currencyOptions.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.code} ({c.symbol})
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -585,8 +596,11 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
                     value={editingAcc.currency}
                     onChange={(e) => setEditingAcc({ ...editingAcc, currency: e.target.value })}
                   >
-                    <option value="USD">USD ($)</option>
-                    <option value="INR">INR (₹)</option>
+                    {currencyOptions.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.code} ({c.symbol})
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>

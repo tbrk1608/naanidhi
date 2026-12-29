@@ -1,13 +1,25 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Check, Database, Lock, Pencil, Plus, RefreshCw, Shield, Tag, Trash2, X } from "lucide-react";
-import { api } from "@/lib/api";
-import { formatShortDate } from "@/lib/format";
+import { Check, Coins, Database, Lock, Pencil, Plus, RefreshCw, Shield, Tag, Trash2, X } from "lucide-react";
+import { api, CurrencyItem } from "@/lib/api";
+import { formatShortDate, getCurrencySymbol, registerCurrencies } from "@/lib/format";
 
 interface SettingsViewProps {
   onConfigChanged: () => void;
 }
+
+const CURRENCY_QUICK_PRESETS = [
+  { code: "EUR", name: "Euro", symbol: "€" },
+  { code: "GBP", name: "British Pound", symbol: "£" },
+  { code: "CAD", name: "Canadian Dollar", symbol: "CA$" },
+  { code: "AUD", name: "Australian Dollar", symbol: "A$" },
+  { code: "JPY", name: "Japanese Yen", symbol: "¥" },
+  { code: "SGD", name: "Singapore Dollar", symbol: "S$" },
+  { code: "AED", name: "UAE Dirham", symbol: "د.إ" },
+  { code: "CHF", name: "Swiss Franc", symbol: "CHF" },
+  { code: "MXN", name: "Mexican Peso", symbol: "MX$" },
+];
 
 const CATEGORY_GROUPS = ["Income", "Fixed", "Flexible", "Savings", "Transfer"] as const;
 
@@ -33,6 +45,7 @@ interface CategoryItem {
 
 export function SettingsView({ onConfigChanged }: SettingsViewProps) {
   const [config, setConfig] = useState<any>(null);
+  const [currencies, setCurrencies] = useState<CurrencyItem[]>([]);
   const [fxRates, setFxRates] = useState<any[]>([]);
   const [auth, setAuth] = useState<any>(null);
   const [categories, setCategories] = useState<CategoryItem[]>([]);
@@ -41,7 +54,18 @@ export function SettingsView({ onConfigChanged }: SettingsViewProps) {
 
   const [ollamaUrl, setOllamaUrl] = useState("");
   const [ollamaModel, setOllamaModel] = useState("");
+
+  // Add/update custom currency state
+  const [newCurrCode, setNewCurrCode] = useState("");
+  const [newCurrName, setNewCurrName] = useState("");
+  const [newCurrSymbol, setNewCurrSymbol] = useState("");
+  const [newCurrRate, setNewCurrRate] = useState("");
+  const [savingCurr, setSavingCurr] = useState(false);
+
+  // FX pair rate form state
   const [fxDate, setFxDate] = useState(new Date().toISOString().slice(0, 10));
+  const [fxBase, setFxBase] = useState("USD");
+  const [fxQuote, setFxQuote] = useState("INR");
   const [fxVal, setFxVal] = useState("86.50");
   const [currPass, setCurrPass] = useState("");
   const [newPass, setNewPass] = useState("");
@@ -73,19 +97,24 @@ export function SettingsView({ onConfigChanged }: SettingsViewProps) {
   }
 
   async function load() {
-    const [cfg, fx, a, cats] = await Promise.all([
+    const [cfg, currList, fx, a, cats] = await Promise.all([
       api.getConfig(),
+      api.listCurrencies(),
       api.listFxRates(),
       api.authStatus(),
       api.listCategories(),
     ]);
     setConfig(cfg);
+    setCurrencies(currList);
+    registerCurrencies(currList);
     setFxRates(fx);
     setAuth(a);
     setCategories(cats);
     setOllamaUrl(cfg.ollama_base_url);
     setOllamaModel(cfg.ollama_model);
-    setFxVal(String(cfg.usd_to_inr_rate));
+    if (fxBase === "USD" && fxQuote === "INR") {
+      setFxVal(String(cfg.usd_to_inr_rate));
+    }
   }
 
   useEffect(() => {
@@ -103,17 +132,72 @@ export function SettingsView({ onConfigChanged }: SettingsViewProps) {
     }
   }
 
+  async function saveCurrency(e: React.FormEvent) {
+    e.preventDefault();
+    const code = newCurrCode.trim().toUpperCase();
+    if (code.length !== 3) {
+      notifyError(new Error("Currency code must be 3 letters (e.g. EUR, GBP, CAD)."), "Invalid code.");
+      return;
+    }
+    setSavingCurr(true);
+    try {
+      await api.upsertCurrency({
+        code,
+        name: newCurrName.trim() || undefined,
+        symbol: newCurrSymbol.trim() || undefined,
+        rate_from_usd: newCurrRate.trim() ? newCurrRate.trim() : undefined,
+        rate_date: fxDate,
+      });
+      setNewCurrCode("");
+      setNewCurrName("");
+      setNewCurrSymbol("");
+      setNewCurrRate("");
+      notifySuccess(
+        newCurrRate.trim() && code !== "USD"
+          ? `Saved currency ${code} with rate 1 USD = ${newCurrRate.trim()} ${code}.`
+          : `Saved currency ${code}.`
+      );
+      await load();
+      onConfigChanged();
+    } catch (err) {
+      notifyError(err, "Unable to save currency.");
+    } finally {
+      setSavingCurr(false);
+    }
+  }
+
+  async function handleDeleteCurrency(code: string) {
+    const confirmed = window.confirm(
+      `Remove currency ${code} and its exchange rates? (Accounts using ${code} must be changed first.)`
+    );
+    if (!confirmed) return;
+    try {
+      await api.deleteCurrency(code);
+      if (fxBase === code) setFxBase("USD");
+      if (fxQuote === code) setFxQuote("USD");
+      notifySuccess(`Removed currency ${code}.`);
+      await load();
+      onConfigChanged();
+    } catch (err) {
+      notifyError(err, `Unable to remove currency ${code}.`);
+    }
+  }
+
   async function saveFx(e: React.FormEvent) {
     e.preventDefault();
+    if (fxBase === fxQuote) {
+      notifyError(new Error("From and To currencies must be different."), "Invalid pair.");
+      return;
+    }
     try {
       await api.upsertFxRate({
         rate_date: fxDate,
-        base_currency: "USD",
-        quote_currency: "INR",
+        base_currency: fxBase,
+        quote_currency: fxQuote,
         rate: fxVal,
         source: "manual",
       });
-      notifySuccess(`Saved offline FX rate: 1 USD = ₹${fxVal} (${fxDate}).`);
+      notifySuccess(`Saved offline FX rate: 1 ${fxBase} = ${fxVal} ${fxQuote} (${fxDate}).`);
       await load();
       onConfigChanged();
     } catch (err) {
@@ -542,35 +626,196 @@ export function SettingsView({ onConfigChanged }: SettingsViewProps) {
         </div>
       </div>
 
-      {/* Offline USD <-> INR FX Rates */}
-      <div className="vf-card p-6 space-y-4">
+      {/* Currencies & Offline Exchange Rates */}
+      <div className="vf-card p-6 space-y-5">
         <div>
-          <h2 className="text-base font-semibold">Offline USD ↔ INR Exchange Rates</h2>
+          <div className="flex items-center gap-2">
+            <Coins className="w-4 h-4" style={{ color: "var(--vf-brand)" }} />
+            <h2 className="text-base font-semibold">Currencies &amp; Offline Exchange Rates</h2>
+          </div>
           <p className="text-xs mt-0.5" style={{ color: "var(--vf-ink-muted)" }}>
-            100% local FX table used to unify Chase/Amex/Fidelity (USD) with IDFC First Bank (INR). Zero external API calls.
+            Add any currency (EUR, GBP, CAD, AUD, JPY, custom 3-letter codes, etc.) and define local exchange rates. Conversions automatically support direct, inverse, and cross-currency pairs with zero external API calls.
           </p>
         </div>
 
-        <form onSubmit={saveFx} className="flex flex-wrap items-end gap-3">
-          <div>
-            <label className="block text-xs font-medium mb-1">Effective Date</label>
-            <input type="date" className="vf-input" value={fxDate} onChange={(e) => setFxDate(e.target.value)} required />
+        {/* Active Currencies */}
+        <div className="space-y-2.5">
+          <div className="text-xs font-semibold">Configured Currencies ({currencies.length})</div>
+          <div className="flex flex-wrap gap-2">
+            {currencies.map((c) => (
+              <div
+                key={c.code}
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs"
+                style={{ borderColor: "var(--vf-border)", backgroundColor: "var(--vf-surface-subtle)" }}
+              >
+                <span className="font-semibold">
+                  {c.code} ({c.symbol || getCurrencySymbol(c.code)})
+                </span>
+                <span style={{ color: "var(--vf-ink-muted)" }}>{c.name}</span>
+                {c.code !== "USD" && c.latest_rate_from_usd && (
+                  <span className="tabular-nums text-[11px]" style={{ color: "var(--vf-brand)" }}>
+                    1 USD = {Number(c.latest_rate_from_usd).toFixed(4).replace(/\.?0+$/, "")} {c.code}
+                  </span>
+                )}
+                {!c.is_default && (
+                  <button
+                    type="button"
+                    title={`Remove ${c.code}`}
+                    onClick={() => handleDeleteCurrency(c.code)}
+                    className="p-0.5 rounded hover:opacity-75 cursor-pointer"
+                    style={{ color: "var(--vf-ink-muted)" }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
           </div>
-          <div>
-            <label className="block text-xs font-medium mb-1">1 USD in INR (₹)</label>
-            <input
-              type="number"
-              step="0.01"
-              className="vf-input w-36 tabular-nums"
-              value={fxVal}
-              onChange={(e) => setFxVal(e.target.value)}
-              required
-            />
+        </div>
+
+        {/* Add Custom Currency */}
+        <form
+          onSubmit={saveCurrency}
+          className="p-4 rounded-xl border space-y-3"
+          style={{ borderColor: "var(--vf-border)", backgroundColor: "var(--vf-surface-subtle)" }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold">Add or Update Currency</div>
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="text-[11px] mr-1" style={{ color: "var(--vf-ink-muted)" }}>
+                Quick fill:
+              </span>
+              {CURRENCY_QUICK_PRESETS.filter((p) => !currencies.some((c) => c.code === p.code))
+                .slice(0, 6)
+                .map((p) => (
+                  <button
+                    key={p.code}
+                    type="button"
+                    onClick={() => {
+                      setNewCurrCode(p.code);
+                      setNewCurrName(p.name);
+                      setNewCurrSymbol(p.symbol);
+                    }}
+                    className="vf-btn-secondary text-[11px] py-0.5 px-2"
+                  >
+                    {p.code} {p.symbol}
+                  </button>
+                ))}
+            </div>
           </div>
-          <button type="submit" className="vf-btn-primary text-xs">
-            Save Rate
-          </button>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-medium mb-1">Code (3 letters)</label>
+              <input
+                className="vf-input w-full text-xs uppercase"
+                placeholder="EUR"
+                maxLength={3}
+                value={newCurrCode}
+                onChange={(e) => setNewCurrCode(e.target.value.toUpperCase().replace(/[^A-Z]/g, ""))}
+                required
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <label className="block text-[11px] font-medium mb-1">Display Name</label>
+              <input
+                className="vf-input w-full text-xs"
+                placeholder="Euro"
+                value={newCurrName}
+                onChange={(e) => setNewCurrName(e.target.value)}
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-medium mb-1">Symbol</label>
+              <input
+                className="vf-input w-full text-xs"
+                placeholder="€"
+                maxLength={8}
+                value={newCurrSymbol}
+                onChange={(e) => setNewCurrSymbol(e.target.value)}
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <label className="block text-[11px] font-medium mb-1">
+                1 USD = ? {newCurrCode || "CUR"}
+              </label>
+              <input
+                type="number"
+                step="0.0001"
+                min="0"
+                className="vf-input w-full text-xs tabular-nums"
+                placeholder="e.g. 0.92"
+                value={newCurrRate}
+                onChange={(e) => setNewCurrRate(e.target.value)}
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <button
+                type="submit"
+                disabled={savingCurr}
+                className="vf-btn-primary text-xs w-full justify-center"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add
+              </button>
+            </div>
+          </div>
         </form>
+
+        {/* Custom FX Rate Entry (Any Pair) */}
+        <div className="space-y-3 pt-1">
+          <div className="text-xs font-semibold">Add / Update Exchange Rate (Any Currency Pair)</div>
+          <form onSubmit={saveFx} className="flex flex-wrap items-end gap-3">
+            <div>
+              <label className="block text-xs font-medium mb-1">Effective Date</label>
+              <input type="date" className="vf-input text-xs" value={fxDate} onChange={(e) => setFxDate(e.target.value)} required />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">From</label>
+              <select
+                className="vf-input text-xs"
+                value={fxBase}
+                onChange={(e) => setFxBase(e.target.value)}
+              >
+                {currencies.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.code} ({c.symbol || getCurrencySymbol(c.code)})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">To</label>
+              <select
+                className="vf-input text-xs"
+                value={fxQuote}
+                onChange={(e) => setFxQuote(e.target.value)}
+              >
+                {currencies.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.code} ({c.symbol || getCurrencySymbol(c.code)})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                1 {fxBase} in {fxQuote}
+              </label>
+              <input
+                type="number"
+                step="0.0001"
+                min="0"
+                className="vf-input w-36 text-xs tabular-nums"
+                value={fxVal}
+                onChange={(e) => setFxVal(e.target.value)}
+                required
+              />
+            </div>
+            <button type="submit" className="vf-btn-primary text-xs">
+              Save Rate
+            </button>
+          </form>
+        </div>
 
         <div className="overflow-x-auto">
           <table className="vf-table w-full text-xs">
@@ -584,17 +829,21 @@ export function SettingsView({ onConfigChanged }: SettingsViewProps) {
               </tr>
             </thead>
             <tbody>
-              {fxRates.slice(0, 8).map((r) => (
+              {fxRates.slice(0, 15).map((r) => (
                 <tr key={r.id}>
                   <td className="tabular-nums">{formatShortDate(r.rate_date)}</td>
                   <td>{r.base_currency} → {r.quote_currency}</td>
-                  <td className="tabular-nums font-semibold">₹{Number(r.rate).toFixed(2)}</td>
+                  <td className="tabular-nums font-semibold">
+                    {getCurrencySymbol(r.quote_currency)}{" "}
+                    {Number(r.rate).toFixed(4).replace(/\.?0+$/, "")}
+                  </td>
                   <td style={{ color: "var(--vf-ink-muted)" }}>{r.source}</td>
                   <td className="text-right">
                     <button
                       onClick={async () => {
                         await api.deleteFxRate(r.id);
-                        load();
+                        await load();
+                        onConfigChanged();
                       }}
                       className="vf-btn-secondary p-1"
                     >
@@ -603,6 +852,13 @@ export function SettingsView({ onConfigChanged }: SettingsViewProps) {
                   </td>
                 </tr>
               ))}
+              {fxRates.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="text-center py-4" style={{ color: "var(--vf-ink-muted)" }}>
+                    No manual FX rates stored yet. Add one above to convert between currencies.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

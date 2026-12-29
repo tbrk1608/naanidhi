@@ -9,9 +9,46 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import FxRate
 from app.routers.auth import require_unlocked
-from app.schemas import FxRateOut, FxRateUpsert
+from app.schemas import CurrencyItem, CurrencyUpsert, FxRateOut, FxRateUpsert
+from app.services.fx import (
+    delete_configured_currency,
+    ensure_currency_registered,
+    list_configured_currencies,
+    upsert_configured_currency,
+)
 
 router = APIRouter(prefix="/api/fx", tags=["fx"], dependencies=[Depends(require_unlocked)])
+
+
+@router.get("/currencies", response_model=list[CurrencyItem])
+def list_currencies(db: Session = Depends(get_db)) -> list[CurrencyItem]:
+    return list_configured_currencies(db)
+
+
+@router.put("/currencies", response_model=CurrencyItem)
+def upsert_currency(payload: CurrencyUpsert, db: Session = Depends(get_db)) -> CurrencyItem:
+    try:
+        return upsert_configured_currency(
+            db,
+            code=payload.code,
+            name=payload.name,
+            symbol=payload.symbol,
+            rate_from_usd=payload.rate_from_usd,
+            rate_date=payload.rate_date,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/currencies/{code}")
+def delete_currency(code: str, db: Session = Depends(get_db)) -> dict[str, bool]:
+    try:
+        delete_configured_currency(db, code)
+        return {"deleted": True}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("", response_model=list[FxRateOut])
@@ -22,8 +59,16 @@ def list_fx_rates(db: Session = Depends(get_db)) -> list[FxRateOut]:
 
 @router.put("", response_model=FxRateOut)
 def upsert_fx_rate(payload: FxRateUpsert, db: Session = Depends(get_db)) -> FxRateOut:
-    base = payload.base_currency.upper()
-    quote = payload.quote_currency.upper()
+    base = payload.base_currency.strip().upper()
+    quote = payload.quote_currency.strip().upper()
+    if base == quote:
+        raise HTTPException(status_code=400, detail="Base currency and quote currency must be different.")
+    try:
+        ensure_currency_registered(db, base)
+        ensure_currency_registered(db, quote)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
     existing = db.scalar(
         select(FxRate).where(
             and_(

@@ -4,12 +4,21 @@ import io
 from typing import Any
 
 from app.services.parsers.amex import AmexParser
-from app.services.parsers.base import BaseStatementParser, ParsedStatement, read_csv_rows
+from app.services.parsers.base import (
+    BaseStatementParser,
+    ParsedStatement,
+    read_tabular_rows,
+)
 from app.services.parsers.capital_one import CapitalOneParser
 from app.services.parsers.chase import ChaseParser
-from app.services.parsers.custom_csv import parse_with_custom_mapping
+from app.services.parsers.custom_csv import (
+    auto_detect_tabular_mapping,
+    match_saved_template,
+    parse_with_custom_mapping,
+)
 from app.services.parsers.discover import DiscoverParser
 from app.services.parsers.fidelity import FidelityParser
+from app.services.parsers.generic_pdf import GenericPdfParser
 from app.services.parsers.idfc_first import IdfcFirstParser
 from app.services.parsers.marcus import MarcusParser
 from app.services.parsers.ofx_parser import OfxQfxParser
@@ -31,15 +40,22 @@ PARSER_BY_PRESET: dict[str, BaseStatementParser] = {
     p.institution_preset: p for p in PARSERS if p.institution_preset != "custom"
 }
 
+GENERIC_PDF_PARSER = GenericPdfParser()
 
-def inspect_csv_headers(filename: str, content: bytes) -> list[str]:
-    if not filename.lower().endswith(".csv"):
+
+def inspect_tabular_headers(filename: str, content: bytes) -> list[str]:
+    lower = (filename or "").lower()
+    if not lower.endswith((".csv", ".tsv", ".txt", ".xlsx", ".xlsm")):
         return []
     try:
-        headers, _ = read_csv_rows(content)
+        headers, _ = read_tabular_rows(filename, content)
         return headers
     except Exception:
         return []
+
+
+# Backward-compatible alias
+inspect_csv_headers = inspect_tabular_headers
 
 
 def _diagnose_pdf_failure(filename: str, content: bytes) -> str:
@@ -70,9 +86,8 @@ def _diagnose_pdf_failure(filename: str, content: bytes) -> str:
         )
 
     return (
-        f"Could not recognize the PDF statement layout in '{filename}'. "
-        "All 8 institutions (Chase, Amex, Capital One, Discover, Marcus, Wealthfront, Fidelity, IDFC First) support text-based PDFs. "
-        "If this PDF uses a newer layout, try selecting the bank preset manually or exporting CSV / Excel (.xlsx) / OFX."
+        f"Could not extract transactions or balances from '{filename}' using either bank presets or the Universal PDF parser. "
+        "Try selecting a specific bank preset, or export CSV / Excel (.xlsx) / OFX from your bank."
     )
 
 
@@ -84,9 +99,57 @@ def _validate_non_empty(filename: str, stmt: ParsedStatement) -> ParsedStatement
             f"Import failed for '{filename}' ({stmt.parser_name}): 0 transactions, 0 holdings, "
             f"and no balance could be extracted from this {ext}. "
             "The file may be empty, password-protected, scanned/image-only, or use an unrecognized layout — "
-            "try exporting CSV, Excel (.xlsx), or OFX/QFX instead."
+            "try the Column Mapper (for CSV/Excel) or export CSV, Excel (.xlsx), or OFX/QFX."
         )
     return stmt
+
+
+def _parse_with_generic_pipeline(
+    filename: str,
+    content: bytes,
+    headers: list[str],
+    saved_templates: list[Any] | None = None,
+) -> tuple[ParsedStatement, float] | None:
+    lower = (filename or "").lower()
+
+    if lower.endswith((".ofx", ".qfx")):
+        return OfxQfxParser().parse(filename, content), 0.95
+
+    if lower.endswith((".csv", ".tsv", ".txt", ".xlsx", ".xlsm")) and headers:
+        tpl_match = match_saved_template(headers, saved_templates or [])
+        if tpl_match:
+            tpl, resolved_mapping = tpl_match
+            stmt = parse_with_custom_mapping(
+                filename,
+                content,
+                resolved_mapping,
+                parser_name=f"template:{tpl.name}",
+            )
+            return stmt, 0.92
+
+        auto_map = auto_detect_tabular_mapping(headers)
+        if auto_map:
+            stmt = parse_with_custom_mapping(
+                filename,
+                content,
+                auto_map,
+                parser_name="generic_excel" if lower.endswith((".xlsx", ".xlsm")) else "generic_csv",
+            )
+            stmt.warnings.append(
+                f"Auto-mapped columns using Universal Generic parser ({auto_map['currency']}). "
+                "Verify signs and currency before committing, or save a reusable template."
+            )
+            return stmt, 0.60
+
+    if lower.endswith(".pdf"):
+        try:
+            stmt = GENERIC_PDF_PARSER.parse(filename, content)
+            if stmt.transactions or stmt.ending_balance is not None:
+                return stmt, 0.58
+        except Exception:
+            pass
+
+    return None
 
 
 def detect_and_parse(
@@ -94,25 +157,56 @@ def detect_and_parse(
     content: bytes,
     forced_preset: str | None = None,
     custom_mapping: dict[str, Any] | None = None,
+    saved_templates: list[Any] | None = None,
 ) -> tuple[ParsedStatement, float, list[str]]:
-    """Auto-detect institution format and parse raw statement bytes.
+    """Auto-detect statement format (specialized presets + saved templates + universal generic parsers).
 
-    Returns (ParsedStatement, confidence, csv_headers).
+    Returns (ParsedStatement, confidence, tabular_headers).
     """
-    headers = inspect_csv_headers(filename, content)
+    headers = inspect_tabular_headers(filename, content)
 
     if custom_mapping:
         stmt = parse_with_custom_mapping(filename, content, custom_mapping)
         return _validate_non_empty(filename, stmt), 1.0, headers
 
     if forced_preset and forced_preset != "auto":
+        if forced_preset.startswith("template:"):
+            tpl_id = forced_preset.split(":", 1)[1].strip()
+            tpl = next((t for t in (saved_templates or []) if str(t.id) == tpl_id), None)
+            if not tpl:
+                raise ValueError("Selected saved mapping template was not found.")
+            mapping = dict(tpl.mapping or {})
+            if not mapping.get("institution_name"):
+                mapping["institution_name"] = tpl.name
+            stmt = parse_with_custom_mapping(
+                filename,
+                content,
+                mapping,
+                parser_name=f"template:{tpl.name}",
+            )
+            return _validate_non_empty(filename, stmt), 1.0, headers
+
+        if forced_preset == "generic":
+            generic_res = _parse_with_generic_pipeline(filename, content, headers, saved_templates)
+            if generic_res:
+                stmt, conf = generic_res
+                return _validate_non_empty(filename, stmt), conf, headers
+            if filename.lower().endswith(".pdf"):
+                raise ValueError(_diagnose_pdf_failure(filename, content))
+            raise ValueError(
+                f"Universal generic parser could not auto-map columns in '{filename}'. "
+                "Use the Column Mapper below to pick Date, Description, and Amount/Debit/Credit columns."
+            )
+
         if forced_preset == "ofx_qfx":
             stmt = OfxQfxParser().parse(filename, content)
             return _validate_non_empty(filename, stmt), 1.0, headers
+
         if forced_preset in PARSER_BY_PRESET:
             stmt = PARSER_BY_PRESET[forced_preset].parse(filename, content)
             return _validate_non_empty(filename, stmt), 1.0, headers
 
+    # 1. Try specialized bank / OFX parsers first (handles Fidelity holdings, credit card signs, etc.)
     best_parser: BaseStatementParser | None = None
     best_score = 0.0
     for parser in PARSERS:
@@ -125,33 +219,16 @@ def detect_and_parse(
         stmt = best_parser.parse(filename, content)
         return _validate_non_empty(filename, stmt), best_score, headers
 
-    # Generic CSV best-effort auto-mapping if headers are recognizable
-    if filename.lower().endswith(".csv") and headers:
-        hdr_lower = {h.lower(): h for h in headers}
-        date_col = next((hdr_lower[k] for k in ("posted date", "post date", "transaction date", "date") if k in hdr_lower), None)
-        desc_col = next((hdr_lower[k] for k in ("description", "particulars", "merchant", "name", "memo") if k in hdr_lower), None)
-        amt_col = next((hdr_lower[k] for k in ("amount", "transaction amount", "amount ($)") if k in hdr_lower), None)
-        debit_col = next((hdr_lower[k] for k in ("debit", "withdrawal") if k in hdr_lower), None)
-        credit_col = next((hdr_lower[k] for k in ("credit", "deposit") if k in hdr_lower), None)
-        bal_col = next((hdr_lower[k] for k in ("balance", "running balance") if k in hdr_lower), None)
-        if date_col and desc_col and (amt_col or debit_col or credit_col):
-            mapping = {
-                "date_col": date_col,
-                "description_col": desc_col,
-                "amount_col": amt_col,
-                "debit_col": debit_col,
-                "credit_col": credit_col,
-                "balance_col": bal_col,
-                "currency": "INR" if "particulars" in hdr_lower else "USD",
-            }
-            stmt = parse_with_custom_mapping(filename, content, mapping)
-            stmt.warnings.append("Auto-mapped generic CSV columns. Verify signs before committing.")
-            return _validate_non_empty(filename, stmt), 0.55, headers
+    # 2. Universal generic pipeline: Saved Mapping Templates -> Generic CSV/Excel -> Generic PDF
+    generic_res = _parse_with_generic_pipeline(filename, content, headers, saved_templates)
+    if generic_res:
+        stmt, conf = generic_res
+        return _validate_non_empty(filename, stmt), conf, headers
 
     if filename.lower().endswith(".pdf"):
         raise ValueError(_diagnose_pdf_failure(filename, content))
 
     raise ValueError(
         f"Could not automatically recognize format for '{filename}'. "
-        "Please select a bank preset or configure custom CSV column mapping."
+        "Select a parser preset or use the Column Mapper (CSV / Excel) below — you can save your mapping as a reusable template."
     )

@@ -70,17 +70,30 @@ def parse_decimal(value: Any) -> Decimal | None:
     if text.startswith("(") and text.endswith(")"):
         negative = True
         text = text[1:-1].strip()
-    if text.upper().endswith("DR"):
+    if re.search(r"(?i)(?:^|\s)dr\.?$", text):
         negative = True
-        text = text[:-2].strip()
-    elif text.upper().endswith("CR"):
-        text = text[:-2].strip()
+        text = re.sub(r"(?i)\s*dr\.?$", "", text).strip()
+    elif re.search(r"(?i)(?:^|\s)cr\.?$", text):
+        text = re.sub(r"(?i)\s*cr\.?$", "", text).strip()
 
-    # Strip currency symbols ($, ₹, Rs., INR, USD) and commas (handles US & Indian grouping)
-    text = re.sub(r"(?i)(rs\.?|inr|usd)", "", text)
-    text = text.replace("$", "").replace("₹", "").replace(",", "").replace(" ", "")
+    # Strip global currency prefixes/codes and symbols
+    text = re.sub(r"(?i)(?:ca\$|us\$|au\$|nz\$|hk\$|mx\$|s\$|a\$|r\$|rs\.|د\.إ)", "", text)
+    text = re.sub(
+        r"(?i)\b(?:rs|inr|usd|eur|gbp|cad|aud|jpy|sgd|aed|chf|mxn|nzd|hkd|cny|sek|nok|brl|zar|krw|php)\b",
+        "",
+        text,
+    )
+    for sym in ("$", "₹", "€", "£", "¥", "₩", "₱", " "):
+        text = text.replace(sym, "")
     if not text:
         return None
+
+    # Handle European decimal-comma format (e.g. "1.234,56" or "-45,90") without affecting US/Indian grouping
+    if re.fullmatch(r"[+-]?\d{1,3}(?:\.\d{3})*,\d{1,2}", text) or re.fullmatch(r"[+-]?\d+,\d{1,2}", text):
+        text = text.replace(".", "").replace(",", ".")
+    else:
+        text = text.replace(",", "")
+
     try:
         dec = Decimal(text)
     except InvalidOperation:
@@ -181,21 +194,54 @@ def decode_text_bytes(content: bytes) -> str:
     return content.decode("utf-8", errors="replace")
 
 
+_HEADER_KEYWORDS = (
+    "date",
+    "description",
+    "amount",
+    "debit",
+    "credit",
+    "particulars",
+    "narration",
+    "details",
+    "withdrawal",
+    "deposit",
+    "balance",
+    "merchant",
+    "payee",
+    "memo",
+    "action",
+    "symbol",
+)
+
+
 def read_csv_rows(content: bytes) -> tuple[list[str], list[dict[str, str]]]:
     text = decode_text_bytes(content)
     lines = text.splitlines()
-    # Skip leading blank or metadata lines until we find a header row with at least 2 commas
+    delimiter = ","
+    # Detect header row & delimiter (supports comma, semicolon, tab)
     start_idx = 0
     for idx, line in enumerate(lines[:25]):
-        if line.count(",") >= 2 and any(
-            kw in line.lower()
-            for kw in ("date", "description", "amount", "debit", "credit", "particulars", "action", "symbol")
-        ):
-            start_idx = idx
-            break
+        low = line.lower()
+        for cand in (",", ";", "\t"):
+            if line.count(cand) >= 2 and any(kw in low for kw in _HEADER_KEYWORDS):
+                start_idx = idx
+                delimiter = cand
+                break
+        else:
+            continue
+        break
+    else:
+        for line in lines[:10]:
+            if line.count(";") >= 2 and line.count(",") < 2:
+                delimiter = ";"
+                break
+            if line.count("\t") >= 2 and line.count(",") < 2:
+                delimiter = "\t"
+                break
+
     trimmed = "\n".join(lines[start_idx:])
-    reader = csv.DictReader(io.StringIO(trimmed))
-    headers = [h.strip() for h in (reader.fieldnames or []) if h is not None]
+    reader = csv.DictReader(io.StringIO(trimmed), delimiter=delimiter)
+    headers = [h.strip() for h in (reader.fieldnames or []) if h is not None and h.strip()]
     rows: list[dict[str, str]] = []
     for raw_row in reader:
         if not raw_row:
@@ -203,11 +249,92 @@ def read_csv_rows(content: bytes) -> tuple[list[str], list[dict[str, str]]]:
         cleaned_row = {
             (k.strip() if k else ""): (v.strip() if isinstance(v, str) else "")
             for k, v in raw_row.items()
-            if k is not None
+            if k is not None and k.strip()
         }
         if any(cleaned_row.values()):
             rows.append(cleaned_row)
     return headers, rows
+
+
+def _excel_cell_to_str(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, datetime):
+        return val.date().isoformat()
+    if isinstance(val, date):
+        return val.isoformat()
+    return str(val).strip()
+
+
+def read_excel_rows(content: bytes) -> tuple[list[str], list[dict[str, str]]]:
+    """Read any .xlsx/.xlsm spreadsheet into (headers, dict_rows) by auto-finding the header row."""
+    import openpyxl
+
+    wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    try:
+        sheet = wb.active
+        all_rows = [list(r) for r in sheet.iter_rows(values_only=True)]
+    finally:
+        wb.close()
+
+    if not all_rows:
+        return [], []
+
+    header_idx: int | None = None
+    fallback_idx: int | None = None
+    for idx, raw_row in enumerate(all_rows[:40]):
+        cells = [_excel_cell_to_str(c) for c in raw_row]
+        non_empty = [c for c in cells if c]
+        if len(non_empty) < 2:
+            continue
+        joined = " ".join(non_empty).lower()
+        kw_hits = sum(1 for kw in _HEADER_KEYWORDS if kw in joined)
+        if kw_hits >= 2:
+            header_idx = idx
+            break
+        if fallback_idx is None and len(non_empty) >= 3 and not any(parse_decimal(c) is not None for c in non_empty[:2]):
+            fallback_idx = idx
+
+    if header_idx is None:
+        header_idx = fallback_idx if fallback_idx is not None else 0
+
+    raw_headers = [_excel_cell_to_str(c) for c in all_rows[header_idx]]
+    # Ensure unique non-empty column names
+    headers: list[str] = []
+    col_indices: list[tuple[int, str]] = []
+    seen: dict[str, int] = {}
+    for col_i, h in enumerate(raw_headers):
+        if not h:
+            continue
+        key = h
+        if key in seen:
+            seen[key] += 1
+            key = f"{h} ({seen[key]})"
+        else:
+            seen[key] = 1
+        headers.append(key)
+        col_indices.append((col_i, key))
+
+    rows: list[dict[str, str]] = []
+    for raw_row in all_rows[header_idx + 1 :]:
+        item: dict[str, str] = {}
+        has_val = False
+        for col_i, key in col_indices:
+            val = _excel_cell_to_str(raw_row[col_i]) if col_i < len(raw_row) else ""
+            if val:
+                has_val = True
+            item[key] = val
+        if has_val:
+            rows.append(item)
+
+    return headers, rows
+
+
+def read_tabular_rows(filename: str, content: bytes) -> tuple[list[str], list[dict[str, str]]]:
+    lower = (filename or "").lower()
+    if lower.endswith((".xlsx", ".xlsm")):
+        return read_excel_rows(content)
+    return read_csv_rows(content)
 
 
 def compute_import_hash(

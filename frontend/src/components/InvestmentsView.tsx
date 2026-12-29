@@ -19,7 +19,7 @@ import {
   Trash2,
   TrendingUp,
 } from "lucide-react";
-import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
+import { api, CurrencyItem, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
 import { InfoTooltip } from "@/components/InfoTooltip";
 import { DateRangeControl, DateRangeValue } from "@/components/DateRangeControl";
@@ -28,6 +28,7 @@ interface InvestmentsViewProps {
   displayCurrency: DisplayCurrency;
   regionFilter: RegionFilter;
   onNavigate: (tab: string) => void;
+  currencies?: CurrencyItem[];
 }
 
 const RANGE_OPTIONS = [
@@ -52,7 +53,15 @@ const MANUAL_ASSET_PRESETS = [
 export function InvestmentsView({
   displayCurrency,
   regionFilter,
+  currencies,
 }: InvestmentsViewProps) {
+  const currencyOptions: Array<{ code: string; symbol: string }> =
+    currencies && currencies.length > 0
+      ? currencies
+      : [
+          { code: "USD", symbol: "$" },
+          { code: "INR", symbol: "₹" },
+        ];
   const [dateRange, setDateRange] = useState<DateRangeValue>({
     label: "6M",
     months: 6,
@@ -808,8 +817,11 @@ export function InvestmentsView({
                     value={assetForm.currency}
                     onChange={(e) => setAssetForm({ ...assetForm, currency: e.target.value })}
                   >
-                    <option value="USD">USD ($)</option>
-                    <option value="INR">INR (₹)</option>
+                    {currencyOptions.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.code} ({c.symbol})
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -866,8 +878,11 @@ export function InvestmentsView({
                     value={editingAsset.currency}
                     onChange={(e) => setEditingAsset({ ...editingAsset, currency: e.target.value })}
                   >
-                    <option value="USD">USD ($)</option>
-                    <option value="INR">INR (₹)</option>
+                    {currencyOptions.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.code} ({c.symbol})
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>

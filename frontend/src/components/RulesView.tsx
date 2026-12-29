@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Eye, Pencil, Play, Plus, Trash2, X } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, CurrencyItem } from "@/lib/api";
 import { formatCategoryLabel, formatMoney, formatShortDate } from "@/lib/format";
 
 const EMPTY_FORM = {
@@ -18,7 +18,14 @@ const EMPTY_FORM = {
   add_tag: "",
 };
 
-export function RulesView() {
+export function RulesView({ currencies }: { currencies?: CurrencyItem[] }) {
+  const currencyOptions: Array<{ code: string; symbol: string }> =
+    currencies && currencies.length > 0
+      ? currencies
+      : [
+          { code: "USD", symbol: "$" },
+          { code: "INR", symbol: "₹" },
+        ];
   const [rules, setRules] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
   const [accounts, setAccounts] = useState<any[]>([]);
@@ -225,8 +232,11 @@ export function RulesView() {
               onChange={(e) => setForm({ ...form, currency: e.target.value })}
             >
               <option value="">Any Currency</option>
-              <option value="USD">USD</option>
-              <option value="INR">INR</option>
+              {currencyOptions.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code} ({c.symbol})
+                </option>
+              ))}
             </select>
           </div>
           <div>

@@ -16,7 +16,7 @@ from app.security import (
     verify_session_token,
 )
 from app.seed import clear_all_user_data, seed_demo_data
-from app.services.fx import FxConverter
+from app.services.fx import FxConverter, list_configured_currencies
 
 router = APIRouter(prefix="/api", tags=["auth-settings"])
 
@@ -153,6 +153,7 @@ def get_config(db: Session = Depends(get_db), _: None = Depends(require_unlocked
         usd_to_inr_rate=fx.get_usd_to_inr(),
         imports_dir=settings.imports_dir,
         demo_mode=bool(val.get("demo_mode", False)),
+        currencies=list_configured_currencies(db),
     )
 
 

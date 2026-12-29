@@ -21,7 +21,8 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
+import { api, CurrencyItem, DisplayCurrency, RegionFilter } from "@/lib/api";
+import { getCurrencySymbol, registerCurrencies } from "@/lib/format";
 import { AccountsView } from "@/components/AccountsView";
 import { AskAiView } from "@/components/AskAiView";
 import { AuthGate } from "@/components/AuthGate";
@@ -35,6 +36,11 @@ import { RulesView } from "@/components/RulesView";
 import { SettingsView } from "@/components/SettingsView";
 import { TransactionsView } from "@/components/TransactionsView";
 import { YearOverYearView } from "@/components/YearOverYearView";
+
+const DEFAULT_CURRENCIES: CurrencyItem[] = [
+  { code: "USD", name: "US Dollar", symbol: "$", is_default: true, latest_rate_from_usd: "1", latest_rate_date: null },
+  { code: "INR", name: "Indian Rupee", symbol: "₹", is_default: false, latest_rate_from_usd: null, latest_rate_date: null },
+];
 
 const NAV_ITEMS = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -56,6 +62,7 @@ export default function VaultFlowApp() {
     null
   );
   const [activeTab, setActiveTab] = useState<string>("overview");
+  const [currencies, setCurrencies] = useState<CurrencyItem[]>(DEFAULT_CURRENCIES);
   const [displayCurrency, setDisplayCurrency] = useState<DisplayCurrency>("USD");
   const [regionFilter, setRegionFilter] = useState<RegionFilter>("ALL");
   const [darkMode, setDarkMode] = useState(false);
@@ -63,6 +70,20 @@ export default function VaultFlowApp() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
   const [refreshErrors, setRefreshErrors] = useState<Array<{ filename: string; error: string }>>([]);
+
+  async function loadCurrencies() {
+    try {
+      const list = await api.listCurrencies();
+      if (list && list.length > 0) {
+        registerCurrencies(list);
+        setCurrencies(list);
+        setDisplayCurrency((prev) => (list.some((c) => c.code === prev) ? prev : list[0].code));
+        setRegionFilter((prev) => (prev === "ALL" || list.some((c) => c.code === prev) ? prev : "ALL"));
+      }
+    } catch {
+      // keep existing currency list when locked or offline
+    }
+  }
 
   async function handleRefreshFromFolder() {
     setRefreshing(true);
@@ -84,6 +105,7 @@ export default function VaultFlowApp() {
       } else {
         setRefreshNote("Up to date");
       }
+      await loadCurrencies();
       setRefreshTick((t) => t + 1);
       setTimeout(() => setRefreshNote(null), 5000);
     } catch (err) {
@@ -103,8 +125,12 @@ export default function VaultFlowApp() {
     try {
       const status = await api.authStatus();
       setAuth(status);
+      if (status.authenticated) {
+        loadCurrencies();
+      }
     } catch {
       setAuth({ passphrase_enabled: false, authenticated: true, demo_mode: false });
+      loadCurrencies();
     }
   }
 
@@ -213,45 +239,80 @@ export default function VaultFlowApp() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Region Filter */}
-            <div
-              className="inline-flex rounded-lg p-0.5 text-xs border"
-              style={{ borderColor: "var(--vf-border)", backgroundColor: "var(--vf-surface-subtle)" }}
-            >
-              {(["ALL", "USD", "INR"] as RegionFilter[]).map((r) => (
-                <button
-                  key={r}
-                  onClick={() => setRegionFilter(r)}
-                  className="px-2.5 py-1 rounded-md font-medium transition cursor-pointer"
-                  style={{
-                    backgroundColor: regionFilter === r ? "var(--vf-surface)" : "transparent",
-                    color: regionFilter === r ? "var(--vf-ink)" : "var(--vf-ink-muted)",
-                  }}
-                >
-                  {r === "ALL" ? "All" : r === "USD" ? "US" : "India"}
-                </button>
-              ))}
-            </div>
+            {/* Currency Filter */}
+            {currencies.length <= 4 ? (
+              <div
+                className="inline-flex rounded-lg p-0.5 text-xs border"
+                style={{ borderColor: "var(--vf-border)", backgroundColor: "var(--vf-surface-subtle)" }}
+                title="Filter accounts & transactions by original currency"
+              >
+                {["ALL", ...currencies.map((c) => c.code)].map((r) => (
+                  <button
+                    key={r}
+                    onClick={() => setRegionFilter(r)}
+                    className="px-2.5 py-1 rounded-md font-medium transition cursor-pointer"
+                    style={{
+                      backgroundColor: regionFilter === r ? "var(--vf-surface)" : "transparent",
+                      color: regionFilter === r ? "var(--vf-ink)" : "var(--vf-ink-muted)",
+                    }}
+                  >
+                    {r === "ALL" ? "All" : r}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <select
+                aria-label="Filter by currency"
+                title="Filter accounts & transactions by original currency"
+                className="vf-input text-xs py-1 px-2"
+                value={regionFilter}
+                onChange={(e) => setRegionFilter(e.target.value)}
+              >
+                <option value="ALL">All Currencies</option>
+                {currencies.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    Only {c.code} ({c.symbol || getCurrencySymbol(c.code)})
+                  </option>
+                ))}
+              </select>
+            )}
 
             {/* Display Currency */}
-            <div
-              className="inline-flex rounded-lg p-0.5 text-xs border"
-              style={{ borderColor: "var(--vf-border)", backgroundColor: "var(--vf-surface-subtle)" }}
-            >
-              {(["USD", "INR"] as DisplayCurrency[]).map((c) => (
-                <button
-                  key={c}
-                  onClick={() => setDisplayCurrency(c)}
-                  className="px-2.5 py-1 rounded-md font-medium transition cursor-pointer"
-                  style={{
-                    backgroundColor: displayCurrency === c ? "var(--vf-surface)" : "transparent",
-                    color: displayCurrency === c ? "var(--vf-ink)" : "var(--vf-ink-muted)",
-                  }}
-                >
-                  {c === "USD" ? "USD $" : "INR ₹"}
-                </button>
-              ))}
-            </div>
+            {currencies.length <= 4 ? (
+              <div
+                className="inline-flex rounded-lg p-0.5 text-xs border"
+                style={{ borderColor: "var(--vf-border)", backgroundColor: "var(--vf-surface-subtle)" }}
+                title="Display totals converted into this currency"
+              >
+                {currencies.map((c) => (
+                  <button
+                    key={c.code}
+                    onClick={() => setDisplayCurrency(c.code)}
+                    className="px-2.5 py-1 rounded-md font-medium transition cursor-pointer"
+                    style={{
+                      backgroundColor: displayCurrency === c.code ? "var(--vf-surface)" : "transparent",
+                      color: displayCurrency === c.code ? "var(--vf-ink)" : "var(--vf-ink-muted)",
+                    }}
+                  >
+                    {c.code} {c.symbol || getCurrencySymbol(c.code)}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <select
+                aria-label="Display currency"
+                title="Display totals converted into this currency"
+                className="vf-input text-xs py-1 px-2"
+                value={displayCurrency}
+                onChange={(e) => setDisplayCurrency(e.target.value)}
+              >
+                {currencies.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    Show in {c.code} ({c.symbol || getCurrencySymbol(c.code)})
+                  </option>
+                ))}
+              </select>
+            )}
 
             {refreshNote && (
               <span
@@ -336,10 +397,15 @@ export default function VaultFlowApp() {
               displayCurrency={displayCurrency}
               regionFilter={regionFilter}
               onNavigate={setActiveTab}
+              currencies={currencies}
             />
           )}
           {activeTab === "accounts" && (
-            <AccountsView displayCurrency={displayCurrency} regionFilter={regionFilter} />
+            <AccountsView
+              displayCurrency={displayCurrency}
+              regionFilter={regionFilter}
+              currencies={currencies}
+            />
           )}
           {activeTab === "transactions" && (
             <TransactionsView displayCurrency={displayCurrency} regionFilter={regionFilter} />
@@ -354,15 +420,22 @@ export default function VaultFlowApp() {
             <YearOverYearView displayCurrency={displayCurrency} regionFilter={regionFilter} />
           )}
           {activeTab === "recurring" && <RecurringView displayCurrency={displayCurrency} />}
-          {activeTab === "rules" && <RulesView />}
+          {activeTab === "rules" && <RulesView currencies={currencies} />}
           {activeTab === "import" && (
-            <ImportView onImported={() => setRefreshTick((t) => t + 1)} />
+            <ImportView
+              currencies={currencies}
+              onImported={() => {
+                loadCurrencies();
+                setRefreshTick((t) => t + 1);
+              }}
+            />
           )}
           {activeTab === "ai" && <AskAiView displayCurrency={displayCurrency} />}
           {activeTab === "settings" && (
             <SettingsView
               onConfigChanged={() => {
                 loadAuth();
+                loadCurrencies();
                 setRefreshTick((t) => t + 1);
               }}
             />

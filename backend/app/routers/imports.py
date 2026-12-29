@@ -22,6 +22,7 @@ from app.services.ingestion import (
     preview_statement,
     rollback_import_batch,
 )
+from app.services.parsers import inspect_tabular_headers
 
 router = APIRouter(prefix="/api/imports", tags=["imports"], dependencies=[Depends(require_unlocked)])
 
@@ -34,6 +35,14 @@ def _parse_json_mapping(mapping_json: str | None) -> dict[str, Any] | None:
         return data if isinstance(data, dict) else None
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid custom_mapping JSON: {exc}")
+
+
+@router.post("/inspect-headers")
+async def inspect_upload_headers(file: UploadFile = File(...)) -> dict[str, Any]:
+    content = await file.read()
+    fname = file.filename or "statement.csv"
+    headers = inspect_tabular_headers(fname, content)
+    return {"filename": fname, "headers": headers}
 
 
 @router.post("/preview")
