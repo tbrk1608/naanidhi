@@ -525,9 +525,12 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
                   contentStyle={{
                     backgroundColor: "var(--vf-surface)",
                     borderColor: "var(--vf-border)",
+                    color: "var(--vf-ink)",
                     borderRadius: 10,
                     fontSize: 12,
                   }}
+                  itemStyle={{ color: "var(--vf-ink)" }}
+                  labelStyle={{ color: "var(--vf-ink)" }}
                 />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
               </PieChart>
