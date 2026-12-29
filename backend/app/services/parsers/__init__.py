@@ -7,6 +7,8 @@ from app.services.parsers.amex import AmexParser
 from app.services.parsers.base import (
     BaseStatementParser,
     ParsedStatement,
+    is_balance_summary_description,
+    is_ending_balance_description,
     read_tabular_rows,
 )
 from app.services.parsers.capital_one import CapitalOneParser
@@ -91,7 +93,32 @@ def _diagnose_pdf_failure(filename: str, content: bytes) -> str:
     )
 
 
+def _sanitize_statement(stmt: ParsedStatement) -> ParsedStatement:
+    """Generic post-parse safety filter applied to every parser and saved template.
+
+    - Drops balance summary rows (Beginning/Starting/Opening/Ending/Closing/New Balance, Balance Forward).
+      If an Ending/Closing/New Balance row carries a balance and stmt.ending_balance isn't set yet, preserve it.
+    - Drops zero-amount rows (e.g. empty or 0.00 Credit & Debit columns).
+    """
+    filtered = []
+    for tx in stmt.transactions:
+        if is_balance_summary_description(tx.raw_description):
+            if is_ending_balance_description(tx.raw_description):
+                candidate = tx.running_balance if tx.running_balance is not None else tx.amount
+                if candidate is not None and (stmt.balance_date is None or tx.posted_date >= stmt.balance_date):
+                    if stmt.ending_balance is None or tx.posted_date > (stmt.balance_date or tx.posted_date):
+                        stmt.ending_balance = candidate
+                        stmt.balance_date = tx.posted_date
+            continue
+        if tx.amount is None or tx.amount == 0:
+            continue
+        filtered.append(tx)
+    stmt.transactions = filtered
+    return stmt
+
+
 def _validate_non_empty(filename: str, stmt: ParsedStatement) -> ParsedStatement:
+    stmt = _sanitize_statement(stmt)
     has_data = bool(stmt.transactions or stmt.holdings or stmt.ending_balance is not None)
     if not has_data:
         ext = filename.rsplit(".", 1)[-1].upper() if "." in filename else "file"

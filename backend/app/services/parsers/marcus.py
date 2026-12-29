@@ -10,6 +10,8 @@ from app.services.parsers.base import (
     ParsedStatement,
     ParsedTransaction,
     clean_merchant_name,
+    is_balance_summary_description,
+    is_ending_balance_description,
     parse_date_flexible,
     parse_decimal,
     read_csv_rows,
@@ -76,7 +78,17 @@ class MarcusParser(BaseStatementParser):
             bal = parse_decimal(m.group("bal")) if m.group("bal") else None
             if not dt or amt is None:
                 continue
-            if "withdrawal" in desc.lower() and amt > 0:
+            low_desc = desc.lower()
+            if is_balance_summary_description(desc):
+                # Never treat Beginning/Ending Balance summary rows as ledger transactions.
+                if is_ending_balance_description(desc) and (latest_date is None or dt >= latest_date):
+                    stmt.ending_balance = bal if bal is not None else amt
+                    stmt.balance_date = dt
+                    latest_date = dt
+                continue
+            if amt == 0:
+                continue
+            if "withdrawal" in low_desc and amt > 0:
                 amt = -amt
             if latest_date is None or dt >= latest_date:
                 latest_date = dt
@@ -123,6 +135,13 @@ class MarcusParser(BaseStatementParser):
             if not dt or amt is None:
                 continue
             bal = parse_decimal(row.get(bal_col)) if bal_col else None
+            if is_balance_summary_description(raw_desc):
+                if is_ending_balance_description(raw_desc) and (latest_date is None or dt >= latest_date):
+                    latest_date = dt
+                    latest_bal = bal if bal is not None else amt
+                continue
+            if amt == 0:
+                continue
             if bal is not None and (latest_date is None or dt >= latest_date):
                 latest_date = dt
                 latest_bal = bal

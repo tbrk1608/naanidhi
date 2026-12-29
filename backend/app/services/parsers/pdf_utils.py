@@ -10,6 +10,7 @@ import pdfplumber
 from app.services.parsers.base import (
     ParsedTransaction,
     clean_merchant_name,
+    is_balance_summary_description,
     parse_date_flexible,
     parse_decimal,
 )
@@ -205,7 +206,7 @@ def parse_dated_lines(
         if len(desc) < 2:
             continue
         desc_low = desc.lower()
-        if any(skip in desc_low for skip in _SKIP_DESC_SUBSTRINGS):
+        if is_balance_summary_description(desc) or any(skip in desc_low for skip in _SKIP_DESC_SUBSTRINGS):
             continue
 
         dt = infer_date_with_year(m.group("date"), ref_date)

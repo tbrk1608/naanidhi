@@ -90,6 +90,45 @@ def test_marcus_wealthfront_and_fidelity():
     assert s_m.institution_preset == "marcus"
     assert s_m.ending_balance == Decimal("32450.00")
 
+    marcus_csv_with_bal_rows = (
+        "Transaction Date,Description,Amount,Balance\n"
+        "02/01/2026,Beginning Balance,41258.92,41258.92\n"
+        "02/28/2026,Interest Paid,130.02,51379.87\n"
+        "02/28/2026,Ending Balance,51379.87,51379.87\n"
+    ).encode()
+    s_m2, _, _ = detect_and_parse("marcus_feb_2026.csv", marcus_csv_with_bal_rows)
+    assert len(s_m2.transactions) == 1
+    assert s_m2.transactions[0].raw_description == "Interest Paid"
+    assert s_m2.transactions[0].amount == Decimal("130.02")
+    assert s_m2.ending_balance == Decimal("51379.87")
+
+    # Test Marcus PDF parser skips Beginning/Ending Balance lines even when Credits/Debits are empty
+    from datetime import date
+    from unittest.mock import MagicMock, patch
+    from app.services.parsers.marcus import MarcusParser
+
+    sample_pdf_text = (
+        "Marcus by Goldman Sachs\n"
+        "ACCOUNT ACTIVITY\n"
+        "Date Description Credits Debits Balance\n"
+        "02/01/2026 Beginning Balance $41,258.92\n"
+        "02/28/2026 Interest Paid $130.02 $51,379.87\n"
+        "02/28/2026 Ending Balance $51,379.87\n"
+    )
+    mock_page = MagicMock()
+    mock_page.extract_text.return_value = sample_pdf_text
+    mock_pdf = MagicMock()
+    mock_pdf.pages = [mock_page]
+    mock_ctx = MagicMock()
+    mock_ctx.__enter__.return_value = mock_pdf
+    with patch("app.services.parsers.marcus.pdfplumber.open", return_value=mock_ctx):
+        s_mpdf = MarcusParser().parse("marcus_feb_2026.pdf", b"%PDF-1.4")
+    assert len(s_mpdf.transactions) == 1
+    assert s_mpdf.transactions[0].raw_description == "Interest Paid"
+    assert s_mpdf.transactions[0].amount == Decimal("130.02")
+    assert s_mpdf.ending_balance == Decimal("51379.87")
+    assert s_mpdf.balance_date == date(2026, 2, 28)
+
     wf_csv = (
         "Date,Type,Description,Amount,Balance\n"
         "2026-12-25,Interest,Wealthfront Cash Interest,63.15,18920.00\n"
@@ -175,6 +214,59 @@ def test_ofx_qfx_and_custom_csv():
     )
     assert stmt_c.transactions[0].amount == Decimal("-250.00")
     assert stmt_c.currency == "INR"
+
+
+def test_generic_sanitizer_drops_balance_rows_and_empty_or_zero_amounts():
+    # Custom / generic CSV with Beginning/Ending Balance, empty Debit/Credit, and 0.00 row
+    generic_csv = (
+        "Date,Description,Debit,Credit,Balance\n"
+        "02/01/2026,Beginning Balance,,,1000.00\n"
+        "02/05/2026,Zero Row,0.00,0.00,1000.00\n"
+        "02/10/2026,Coffee Shop,6.50,,993.50\n"
+        "02/28/2026,Ending Balance,,,993.50\n"
+    ).encode()
+    stmt, _, _ = detect_and_parse(
+        "generic_bank.csv",
+        generic_csv,
+        custom_mapping={
+            "date_col": "Date",
+            "description_col": "Description",
+            "debit_col": "Debit",
+            "credit_col": "Credit",
+            "balance_col": "Balance",
+            "currency": "USD",
+        },
+    )
+    assert len(stmt.transactions) == 1
+    assert stmt.transactions[0].raw_description == "Coffee Shop"
+    assert stmt.transactions[0].amount == Decimal("-6.50")
+    assert stmt.ending_balance == Decimal("993.50")
+
+    # Generic amount-column CSV with 0.00 and balance summary rows (tests post-parse sanitizer directly)
+    amt_csv = (
+        "Date,Description,Amount,Balance\n"
+        "02/01/2026,Opening Balance,5000.00,5000.00\n"
+        "02/03/2026,Zero Memo,0.00,5000.00\n"
+        "02/14/2026,Interest Paid,15.25,5015.25\n"
+        "02/28/2026,Closing Balance,5015.25,5015.25\n"
+    ).encode()
+    stmt2, _, _ = detect_and_parse("any_bank_export.csv", amt_csv)
+    assert len(stmt2.transactions) == 1
+    assert stmt2.transactions[0].raw_description == "Interest Paid"
+    assert stmt2.transactions[0].amount == Decimal("15.25")
+    assert stmt2.ending_balance == Decimal("5015.25")
+
+    # Capital One credit CSV with 0.00 row
+    cap_zero_csv = (
+        "Transaction Date,Posted Date,Card No.,Description,Category,Debit,Credit\n"
+        "2026-02-01,2026-02-01,3342,Previous Balance,,0.00,\n"
+        "2026-02-02,2026-02-02,3342,Empty Line,,,\n"
+        "2026-02-05,2026-02-05,3342,Grocery Store,Groceries,42.10,\n"
+    ).encode()
+    stmt3, _, _ = detect_and_parse("capone_zero.csv", cap_zero_csv)
+    assert len(stmt3.transactions) == 1
+    assert stmt3.transactions[0].raw_description == "Grocery Store"
+    assert stmt3.transactions[0].amount == Decimal("-42.10")
 
 
 def test_pdf_failure_produces_clear_error_message():
