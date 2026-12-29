@@ -6,11 +6,20 @@ import { Building2, CreditCard, Landmark, Merge, Pencil, Plus, Trash2, TrendingU
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
 import { InfoTooltip } from "@/components/InfoTooltip";
+import { DateRangeControl, DateRangeValue } from "@/components/DateRangeControl";
 
 interface AccountsViewProps {
   displayCurrency: DisplayCurrency;
   regionFilter: RegionFilter;
 }
+
+const ACCOUNTS_RANGE_PRESETS = [
+  { label: "3M", months: 3 },
+  { label: "6M", months: 6 },
+  { label: "12M", months: 12 },
+  { label: "YTD", months: new Date().getMonth() + 1 },
+  { label: "24M", months: 24 },
+];
 
 const GROUP_META: Record<string, { label: string; types: string[]; icon: any }> = {
   cash: { label: "Cash & Savings", types: ["checking", "savings"], icon: Landmark },
@@ -23,8 +32,12 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
   const [accounts, setAccounts] = useState<any[]>([]);
   const [institutions, setInstitutions] = useState<any[]>([]);
   const [nw, setNw] = useState<any>(null);
-  const [months, setMonths] = useState(6);
-  const [rangeLabel, setRangeLabel] = useState("6M");
+  const [dateRange, setDateRange] = useState<DateRangeValue>({
+    label: "6M",
+    months: 6,
+    startDate: "",
+    endDate: "",
+  });
   const [showAdd, setShowAdd] = useState(false);
   const [editingAcc, setEditingAcc] = useState<{
     id: string;
@@ -55,7 +68,10 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
     const [accts, insts, netWorth] = await Promise.all([
       api.listAccounts(displayCurrency, regionFilter),
       api.listInstitutions(),
-      api.getNetWorth(displayCurrency, regionFilter, months),
+      api.getNetWorth(displayCurrency, regionFilter, dateRange.months, {
+        startDate: dateRange.label === "Custom" ? dateRange.startDate || undefined : undefined,
+        endDate: dateRange.label === "Custom" ? dateRange.endDate || undefined : undefined,
+      }),
     ]);
     setAccounts(accts);
     setInstitutions(insts);
@@ -67,7 +83,14 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
 
   useEffect(() => {
     load();
-  }, [displayCurrency, regionFilter, months]);
+  }, [
+    displayCurrency,
+    regionFilter,
+    dateRange.label,
+    dateRange.months,
+    dateRange.startDate,
+    dateRange.endDate,
+  ]);
 
   async function handleCreateAccount(e: React.FormEvent) {
     e.preventDefault();
@@ -243,26 +266,14 @@ export function AccountsView({ displayCurrency, regionFilter }: AccountsViewProp
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              {[
-                { label: "3M", months: 3 },
-                { label: "6M", months: 6 },
-                { label: "12M", months: 12 },
-                { label: "YTD", months: new Date().getMonth() + 1 },
-                { label: "24M", months: 24 },
-              ].map((opt) => (
-                <button
-                  key={opt.label}
-                  onClick={() => {
-                    setRangeLabel(opt.label);
-                    setMonths(opt.months);
-                  }}
-                  className={rangeLabel === opt.label ? "vf-btn-primary text-xs py-1.5 px-3" : "vf-btn-secondary text-xs py-1.5 px-3"}
-                >
-                  {opt.label}
-                </button>
-              ))}
-              <button onClick={() => setShowAdd(true)} className="vf-btn-primary text-xs py-1.5 px-3 ml-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <DateRangeControl
+                presets={ACCOUNTS_RANGE_PRESETS}
+                value={dateRange}
+                onChange={setDateRange}
+                variant="buttons"
+              />
+              <button onClick={() => setShowAdd(true)} className="vf-btn-primary text-xs py-1.5 px-3">
                 <Plus className="w-3.5 h-3.5" /> Add Account
               </button>
             </div>

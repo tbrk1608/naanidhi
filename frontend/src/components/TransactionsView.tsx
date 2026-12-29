@@ -4,6 +4,15 @@ import React, { useEffect, useState } from "react";
 import { ArrowLeftRight, Plus, Search, Split, Trash2 } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatCategoryLabel, formatMoney, formatShortDate } from "@/lib/format";
+import { DateRangeControl, DateRangeValue, presetToDates } from "@/components/DateRangeControl";
+
+const TX_RANGE_PRESETS = [
+  { label: "ALL", months: 0 },
+  { label: "3M", months: 3 },
+  { label: "6M", months: 6 },
+  { label: "12M", months: 12 },
+  { label: "YTD", months: new Date().getMonth() + 1 },
+];
 
 interface TransactionsViewProps {
   displayCurrency: DisplayCurrency;
@@ -17,6 +26,12 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
   const [search, setSearch] = useState("");
   const [accountFilter, setAccountFilter] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
+  const [dateRange, setDateRange] = useState<DateRangeValue>({
+    label: "ALL",
+    months: 0,
+    startDate: "",
+    endDate: "",
+  });
   const [uncatOnly, setUncatOnly] = useState(false);
   const [hideTransfers, setHideTransfers] = useState(false);
   const [page, setPage] = useState(1);
@@ -49,10 +64,16 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
   }
 
   async function loadTxs() {
+    const resolvedDates =
+      dateRange.label === "Custom"
+        ? { startDate: dateRange.startDate, endDate: dateRange.endDate }
+        : presetToDates(dateRange.label, dateRange.months);
     const res = await api.listTransactions({
       search,
       account_id: accountFilter || undefined,
       category_id: categoryFilter || undefined,
+      start_date: resolvedDates.startDate || undefined,
+      end_date: resolvedDates.endDate || undefined,
       uncategorized_only: uncatOnly,
       hide_transfers: hideTransfers,
       currency_filter: regionFilter,
@@ -69,7 +90,20 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
 
   useEffect(() => {
     loadTxs();
-  }, [search, accountFilter, categoryFilter, uncatOnly, hideTransfers, regionFilter, displayCurrency, page]);
+  }, [
+    search,
+    accountFilter,
+    categoryFilter,
+    dateRange.label,
+    dateRange.months,
+    dateRange.startDate,
+    dateRange.endDate,
+    uncatOnly,
+    hideTransfers,
+    regionFilter,
+    displayCurrency,
+    page,
+  ]);
 
   async function handleInlineCategory(txId: string, catId: string) {
     await api.updateTransaction(
@@ -213,6 +247,19 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
           <button onClick={() => setShowAdd(true)} className="vf-btn-primary text-xs py-2">
             <Plus className="w-3.5 h-3.5" /> Manual Entry
           </button>
+        </div>
+
+        {/* Date Range Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t" style={{ borderColor: "var(--vf-border)" }}>
+          <DateRangeControl
+            presets={TX_RANGE_PRESETS}
+            value={dateRange}
+            onChange={(next) => {
+              setDateRange(next);
+              setPage(1);
+            }}
+            variant="segmented"
+          />
         </div>
 
         {/* Summary + Bulk Action Strip */}

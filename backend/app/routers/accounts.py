@@ -82,6 +82,8 @@ def get_net_worth(
     display_currency: str = Query(default="USD"),
     currency_filter: str | None = Query(default=None),
     months: int = Query(default=6, ge=1, le=60),
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> dict:
     return compute_net_worth(
@@ -89,6 +91,8 @@ def get_net_worth(
         display_currency=display_currency.upper(),
         currency_filter=currency_filter,
         months=months,
+        start_date=start_date,
+        end_date=end_date,
     )
 
 

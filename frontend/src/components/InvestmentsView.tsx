@@ -22,6 +22,7 @@ import {
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
 import { InfoTooltip } from "@/components/InfoTooltip";
+import { DateRangeControl, DateRangeValue } from "@/components/DateRangeControl";
 
 interface InvestmentsViewProps {
   displayCurrency: DisplayCurrency;
@@ -52,8 +53,12 @@ export function InvestmentsView({
   displayCurrency,
   regionFilter,
 }: InvestmentsViewProps) {
-  const [months, setMonths] = useState(6);
-  const [rangeLabel, setRangeLabel] = useState("6M");
+  const [dateRange, setDateRange] = useState<DateRangeValue>({
+    label: "6M",
+    months: 6,
+    startDate: "",
+    endDate: "",
+  });
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
   const [data, setData] = useState<any>(null);
   const [institutions, setInstitutions] = useState<any[]>([]);
@@ -80,7 +85,10 @@ export function InvestmentsView({
     setLoading(true);
     try {
       const [res, insts] = await Promise.all([
-        api.getInvestments(displayCurrency, regionFilter, months, selectedAccountId || undefined),
+        api.getInvestments(displayCurrency, regionFilter, dateRange.months, selectedAccountId || undefined, {
+          startDate: dateRange.label === "Custom" ? dateRange.startDate || undefined : undefined,
+          endDate: dateRange.label === "Custom" ? dateRange.endDate || undefined : undefined,
+        }),
         api.listInstitutions(),
       ]);
       setData(res);
@@ -95,7 +103,15 @@ export function InvestmentsView({
 
   useEffect(() => {
     load();
-  }, [displayCurrency, regionFilter, months, selectedAccountId]);
+  }, [
+    displayCurrency,
+    regionFilter,
+    dateRange.label,
+    dateRange.months,
+    dateRange.startDate,
+    dateRange.endDate,
+    selectedAccountId,
+  ]);
 
   async function ensureManualInstitutionId(): Promise<string> {
     const existing = institutions.find(
@@ -205,27 +221,12 @@ export function InvestmentsView({
       {/* Header Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div
-            className="inline-flex rounded-lg p-0.5 text-xs border"
-            style={{ borderColor: "var(--vf-border)", backgroundColor: "var(--vf-surface-subtle)" }}
-          >
-            {RANGE_OPTIONS.map((opt) => (
-              <button
-                key={opt.label}
-                onClick={() => {
-                  setRangeLabel(opt.label);
-                  setMonths(opt.months);
-                }}
-                className="px-3 py-1.5 rounded-md font-medium transition cursor-pointer"
-                style={{
-                  backgroundColor: rangeLabel === opt.label ? "var(--vf-surface)" : "transparent",
-                  color: rangeLabel === opt.label ? "var(--vf-ink)" : "var(--vf-ink-muted)",
-                }}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          <DateRangeControl
+            presets={RANGE_OPTIONS}
+            value={dateRange}
+            onChange={setDateRange}
+            variant="segmented"
+          />
 
           <select
             className="vf-input text-xs py-1.5"
@@ -269,7 +270,7 @@ export function InvestmentsView({
 
         <div className="vf-card p-5">
           <div className="text-xs font-medium uppercase tracking-wider mb-2 flex items-center gap-1" style={{ color: "var(--vf-ink-muted)" }}>
-            <span>Period Growth ({rangeLabel})</span>
+            <span>Period Growth ({dateRange.label})</span>
             <InfoTooltip text="How much your investment value changed over this time window, including both contributions and market moves." />
           </div>
           <div

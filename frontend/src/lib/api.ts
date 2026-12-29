@@ -59,7 +59,13 @@ export const api = {
     displayCurrency: DisplayCurrency,
     currencyFilter: RegionFilter,
     months = 6,
-    targetMonth?: string
+    targetMonth?: string,
+    options?: {
+      startDate?: string;
+      endDate?: string;
+      accountIds?: string[];
+      categoryIds?: string[];
+    }
   ) => {
     const params = new URLSearchParams({
       display_currency: displayCurrency,
@@ -67,17 +73,35 @@ export const api = {
       months: String(months),
     });
     if (targetMonth) params.set("target_month", targetMonth);
+    if (options?.startDate) params.set("start_date", options.startDate);
+    if (options?.endDate) params.set("end_date", options.endDate);
+    if (options?.accountIds && options.accountIds.length > 0) {
+      params.set("account_ids", options.accountIds.join(","));
+    }
+    if (options?.categoryIds && options.categoryIds.length > 0) {
+      params.set("category_ids", options.categoryIds.join(","));
+    }
     return request<any>(`/api/analytics/cash-flow?${params.toString()}`);
   },
-  getYearOverYear: (displayCurrency: DisplayCurrency, currencyFilter: RegionFilter) =>
-    request<any>(
-      `/api/analytics/year-over-year?display_currency=${displayCurrency}&currency_filter=${currencyFilter}`
-    ),
+  getYearOverYear: (
+    displayCurrency: DisplayCurrency,
+    currencyFilter: RegionFilter,
+    options?: { startDate?: string; endDate?: string }
+  ) => {
+    const params = new URLSearchParams({
+      display_currency: displayCurrency,
+      currency_filter: currencyFilter,
+    });
+    if (options?.startDate) params.set("start_date", options.startDate);
+    if (options?.endDate) params.set("end_date", options.endDate);
+    return request<any>(`/api/analytics/year-over-year?${params.toString()}`);
+  },
   getInvestments: (
     displayCurrency: DisplayCurrency,
     currencyFilter: RegionFilter,
     months = 6,
-    accountId?: string
+    accountId?: string,
+    options?: { startDate?: string; endDate?: string }
   ) => {
     const params = new URLSearchParams({
       display_currency: displayCurrency,
@@ -85,6 +109,8 @@ export const api = {
       months: String(months),
     });
     if (accountId) params.set("account_id", accountId);
+    if (options?.startDate) params.set("start_date", options.startDate);
+    if (options?.endDate) params.set("end_date", options.endDate);
     return request<any>(`/api/investments/overview?${params.toString()}`);
   },
 
@@ -100,10 +126,21 @@ export const api = {
     request<any[]>(
       `/api/accounts?display_currency=${displayCurrency}&currency_filter=${currencyFilter}`
     ),
-  getNetWorth: (displayCurrency: DisplayCurrency, currencyFilter: RegionFilter, months = 6) =>
-    request<any>(
-      `/api/accounts/net-worth?display_currency=${displayCurrency}&currency_filter=${currencyFilter}&months=${months}`
-    ),
+  getNetWorth: (
+    displayCurrency: DisplayCurrency,
+    currencyFilter: RegionFilter,
+    months = 6,
+    options?: { startDate?: string; endDate?: string }
+  ) => {
+    const params = new URLSearchParams({
+      display_currency: displayCurrency,
+      currency_filter: currencyFilter,
+      months: String(months),
+    });
+    if (options?.startDate) params.set("start_date", options.startDate);
+    if (options?.endDate) params.set("end_date", options.endDate);
+    return request<any>(`/api/accounts/net-worth?${params.toString()}`);
+  },
   createAccount: (body: any, displayCurrency: DisplayCurrency) =>
     request<any>(`/api/accounts?display_currency=${displayCurrency}`, {
       method: "POST",

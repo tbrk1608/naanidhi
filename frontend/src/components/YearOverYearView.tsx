@@ -16,6 +16,12 @@ import { ArrowDownRight, ArrowUpRight, Lightbulb, Sparkles } from "lucide-react"
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney } from "@/lib/format";
 import { InfoTooltip } from "@/components/InfoTooltip";
+import { DateRangeControl, DateRangeValue, presetToDates } from "@/components/DateRangeControl";
+
+const YOY_PRESETS = [
+  { label: "ALL", months: 0 },
+  { label: "YTD", months: new Date().getMonth() + 1 },
+];
 
 interface YearOverYearViewProps {
   displayCurrency: DisplayCurrency;
@@ -44,10 +50,29 @@ function YoYBadge({ pct, invertColors = false }: { pct: number | null | undefine
 export function YearOverYearView({ displayCurrency, regionFilter }: YearOverYearViewProps) {
   const [data, setData] = useState<any>(null);
   const [chartMode, setChartMode] = useState<"cashflow" | "balance">("cashflow");
+  const [dateRange, setDateRange] = useState<DateRangeValue>({
+    label: "ALL",
+    months: 0,
+    startDate: "",
+    endDate: "",
+  });
 
   useEffect(() => {
-    api.getYearOverYear(displayCurrency, regionFilter).then(setData);
-  }, [displayCurrency, regionFilter]);
+    const resolved =
+      dateRange.label === "Custom"
+        ? { startDate: dateRange.startDate || undefined, endDate: dateRange.endDate || undefined }
+        : dateRange.label === "YTD"
+        ? presetToDates("YTD", dateRange.months)
+        : {};
+    api.getYearOverYear(displayCurrency, regionFilter, resolved).then(setData);
+  }, [
+    displayCurrency,
+    regionFilter,
+    dateRange.label,
+    dateRange.months,
+    dateRange.startDate,
+    dateRange.endDate,
+  ]);
 
   if (!data) {
     return <div className="vf-card p-6 h-64 animate-pulse" />;
@@ -57,20 +82,30 @@ export function YearOverYearView({ displayCurrency, regionFilter }: YearOverYear
   const totals = data.totals || {};
   const insights: any[] = data.insights || [];
 
-  if (years.length === 0) {
-    return (
-      <div className="vf-card p-10 text-center space-y-2">
-        <Sparkles className="w-6 h-6 mx-auto" style={{ color: "var(--vf-brand)" }} />
-        <h2 className="text-base font-semibold">No Yearly Data Yet</h2>
-        <p className="text-xs max-w-md mx-auto" style={{ color: "var(--vf-ink-muted)" }}>
-          Import bank or investment statements to see your opening balance, earnings, expenses, investments, and closing balance side by side for each year.
-        </p>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
+          Showing annual opening balance, earnings, expenses, investments, and closing balance.
+        </div>
+        <DateRangeControl
+          presets={YOY_PRESETS}
+          value={dateRange}
+          onChange={setDateRange}
+          variant="segmented"
+        />
+      </div>
+
+      {years.length === 0 ? (
+        <div className="vf-card p-10 text-center space-y-2">
+          <Sparkles className="w-6 h-6 mx-auto" style={{ color: "var(--vf-brand)" }} />
+          <h2 className="text-base font-semibold">No Yearly Data in This Range</h2>
+          <p className="text-xs max-w-md mx-auto" style={{ color: "var(--vf-ink-muted)" }}>
+            Try widening your date range or import bank/investment statements to compare years side by side.
+          </p>
+        </div>
+      ) : (
+      <>
       {/* Top Totals Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="vf-card p-5">
@@ -398,6 +433,8 @@ export function YearOverYearView({ displayCurrency, regionFilter }: YearOverYear
           </tfoot>
         </table>
       </div>
+      </>
+      )}
     </div>
   );
 }

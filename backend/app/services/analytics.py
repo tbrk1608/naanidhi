@@ -64,6 +64,8 @@ def compute_net_worth(
     display_currency: str = "USD",
     currency_filter: str | None = None,
     months: int = 6,
+    start_date: date | None = None,
+    end_date: date | None = None,
 ) -> dict[str, Any]:
     fx = FxConverter(db)
     accounts = list(
@@ -92,9 +94,14 @@ def compute_net_worth(
     net_worth = (total_assets - total_liabilities).quantize(Decimal("0.01"))
 
     # Historical net worth series from BalanceSnapshot
+    today = date.today()
     acct_ids = [a.id for a in accounts]
     acct_map = {a.id: a for a in accounts}
-    cutoff = date.today() - timedelta(days=max(31, months * 31))
+    effective_start = start_date or (today - timedelta(days=max(31, months * 31)))
+    effective_end = end_date or today
+    if effective_start > effective_end:
+        effective_start, effective_end = effective_end, effective_start
+
     snapshots = (
         list(
             db.scalars(
@@ -102,7 +109,8 @@ def compute_net_worth(
                 .where(
                     and_(
                         BalanceSnapshot.account_id.in_(acct_ids),
-                        BalanceSnapshot.snapshot_date >= cutoff,
+                        BalanceSnapshot.snapshot_date >= effective_start,
+                        BalanceSnapshot.snapshot_date <= effective_end,
                     )
                 )
                 .order_by(BalanceSnapshot.snapshot_date.asc())
@@ -113,8 +121,8 @@ def compute_net_worth(
     )
 
     unique_dates = sorted({s.snapshot_date for s in snapshots})
-    if not unique_dates or unique_dates[-1] < date.today():
-        unique_dates.append(date.today())
+    if effective_start <= today <= effective_end and (not unique_dates or unique_dates[-1] < today):
+        unique_dates.append(today)
 
     snaps_by_acct: dict[Any, list[BalanceSnapshot]] = defaultdict(list)
     for s in snapshots:
@@ -133,7 +141,7 @@ def compute_net_worth(
                 else:
                     break
             if chosen is None:
-                if dt == date.today():
+                if dt == today:
                     chosen = acc.current_balance
                 else:
                     continue
@@ -155,7 +163,8 @@ def compute_net_worth(
     change_pct = 0.0
     if len(history) >= 2:
         first_nw = Decimal(str(history[0]["net_worth"]))
-        change_amount = (net_worth - first_nw).quantize(Decimal("0.01"))
+        last_nw = Decimal(str(history[-1]["net_worth"]))
+        change_amount = (last_nw - first_nw).quantize(Decimal("0.01"))
         if first_nw != 0:
             change_pct = round(float(change_amount / abs(first_nw) * 100), 2)
 
@@ -177,37 +186,70 @@ def compute_cash_flow(
     display_currency: str = "USD",
     currency_filter: str | None = None,
     target_month: str | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    account_ids: list[str] | None = None,
+    category_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     fx = FxConverter(db)
     today = date.today()
     month_keys: list[str] = []
-    for idx in range(months - 1, -1, -1):
-        y = today.year
-        m = today.month - idx
-        while m <= 0:
-            m += 12
-            y -= 1
-        month_keys.append(f"{y:04d}-{m:02d}")
 
-    if target_month and target_month not in month_keys:
-        month_keys.append(target_month)
-        month_keys.sort()
-
-    start_date, _ = _month_bounds(month_keys[0])
-    _, end_date = _month_bounds(month_keys[-1])
+    if start_date or end_date:
+        eff_end = end_date or today
+        eff_start = start_date or (eff_end - timedelta(days=max(31, months * 31)))
+        if eff_start > eff_end:
+            eff_start, eff_end = eff_end, eff_start
+        y, m = eff_start.year, eff_start.month
+        while (y < eff_end.year or (y == eff_end.year and m <= eff_end.month)) and len(month_keys) < 60:
+            month_keys.append(f"{y:04d}-{m:02d}")
+            m += 1
+            if m > 12:
+                m = 1
+                y += 1
+        if not month_keys:
+            month_keys = [eff_end.strftime("%Y-%m")]
+        query_start = eff_start
+        query_end = eff_end
+    else:
+        for idx in range(months - 1, -1, -1):
+            y = today.year
+            m = today.month - idx
+            while m <= 0:
+                m += 12
+                y -= 1
+            month_keys.append(f"{y:04d}-{m:02d}")
+        if target_month and target_month not in month_keys:
+            month_keys.append(target_month)
+            month_keys.sort()
+        query_start, _ = _month_bounds(month_keys[0])
+        _, query_end = _month_bounds(month_keys[-1])
 
     q = (
         select(Transaction)
         .where(
             Transaction.is_excluded.is_(False),
-            Transaction.posted_date >= start_date,
-            Transaction.posted_date <= end_date,
+            Transaction.posted_date >= query_start,
+            Transaction.posted_date <= query_end,
         )
         .options(selectinload(Transaction.splits))
     )
     txs = list(db.scalars(q).all())
     if currency_filter and currency_filter.upper() != "ALL":
         txs = [t for t in txs if t.currency.upper() == currency_filter.upper()]
+
+    acct_filter_set = {str(a).strip() for a in (account_ids or []) if str(a).strip()}
+    if acct_filter_set:
+        txs = [t for t in txs if str(t.account_id) in acct_filter_set]
+
+    cat_filter_set = {str(c).strip() for c in (category_ids or []) if str(c).strip()}
+
+    def _cat_allowed(cid: Any) -> bool:
+        if not cat_filter_set:
+            return True
+        if cid is None:
+            return "uncategorized" in cat_filter_set
+        return str(cid) in cat_filter_set
 
     accounts_map = {a.id: a for a in db.scalars(select(Account)).all()}
     tx_by_id = {t.id: t for t in txs}
@@ -217,8 +259,11 @@ def compute_cash_flow(
         for mk in month_keys
     }
 
-    active_month = target_month or month_keys[-1]
+    active_month = target_month if (target_month and target_month in monthly_totals) else month_keys[-1]
     cat_spending: dict[Any, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    cat_income: dict[Any, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    acct_cat_spending: dict[Any, dict[Any, Decimal]] = defaultdict(lambda: defaultdict(lambda: Decimal("0.00")))
+    acct_cat_income: dict[Any, dict[Any, Decimal]] = defaultdict(lambda: defaultdict(lambda: Decimal("0.00")))
     merchant_spending: dict[tuple[str, str], dict[str, Any]] = defaultdict(
         lambda: {"amount": Decimal("0.00"), "native_amount": Decimal("0.00"), "count": 0}
     )
@@ -230,6 +275,8 @@ def compute_cash_flow(
 
         tx_acct = accounts_map.get(tx.account_id)
         if tx.is_transfer:
+            if not _cat_allowed(tx.category_id):
+                continue
             # Count cash <-> investment flows once on the non-investment leg so
             # we know how much of total income was invested without double-counting.
             if tx_acct and tx_acct.type == "investment":
@@ -256,6 +303,8 @@ def compute_cash_flow(
             else [(tx.category_id, tx.amount)]
         )
         for cat_id, raw_amt in raw_parts:
+            if not _cat_allowed(cat_id):
+                continue
             amt = fx.convert(raw_amt, tx_curr, display_currency, tx.posted_date)
             cat = categories.get(cat_id)
             if cat and cat.group_name == "Transfer":
@@ -268,10 +317,14 @@ def compute_cash_flow(
                 continue
             if amt > 0:
                 monthly_totals[mk]["income"] += amt
+                if mk == active_month:
+                    cat_income[cat_id] += amt
+                    acct_cat_income[tx.account_id][cat_id] += amt
             elif amt < 0:
                 monthly_totals[mk]["expenses"] += abs(amt)
                 if mk == active_month:
                     cat_spending[cat_id] += abs(amt)
+                    acct_cat_spending[tx.account_id][cat_id] += abs(amt)
                     m_key = (tx.merchant_name, tx_curr)
                     merchant_spending[m_key]["amount"] += abs(amt)
                     merchant_spending[m_key]["native_amount"] += abs(raw_amt)
@@ -303,20 +356,74 @@ def compute_cash_flow(
             }
         )
 
-    total_active_exp = sum(cat_spending.values(), Decimal("0.00"))
-    by_category = []
-    for cat_id, spent in sorted(cat_spending.items(), key=lambda x: x[1], reverse=True):
-        cat = categories.get(cat_id)
-        by_category.append(
-            {
-                "category_id": str(cat_id) if cat_id else None,
-                "name": cat.name if cat else "Uncategorized",
-                "group_name": cat.group_name if cat else "Flexible",
-                "color": cat.color if cat else "#94A3B8",
-                "amount": float(spent.quantize(Decimal("0.01"))),
-                "share_pct": round(float(spent / total_active_exp * 100), 1) if total_active_exp > 0 else 0.0,
-            }
+    def _cat_display_name(cid: Any) -> str:
+        c = categories.get(cid)
+        if not c:
+            return "Uncategorized"
+        parent = categories.get(c.parent_id) if c.parent_id else None
+        return f"{parent.name} › {c.name}" if parent else c.name
+
+    def _serialize_cat_totals(totals_map: dict[Any, Decimal], default_group: str) -> list[dict[str, Any]]:
+        grand = sum(totals_map.values(), Decimal("0.00"))
+        out = []
+        for cid, val in sorted(totals_map.items(), key=lambda x: x[1], reverse=True):
+            c = categories.get(cid)
+            out.append(
+                {
+                    "category_id": str(cid) if cid else None,
+                    "name": _cat_display_name(cid),
+                    "group_name": c.group_name if c else default_group,
+                    "color": c.color if c else "#94A3B8",
+                    "amount": float(val.quantize(Decimal("0.01"))),
+                    "share_pct": round(float(val / grand * 100), 1) if grand > 0 else 0.0,
+                }
+            )
+        return out
+
+    def _serialize_by_account_category(
+        nested: dict[Any, dict[Any, Decimal]],
+        cat_totals: dict[Any, Decimal],
+    ) -> dict[str, Any]:
+        top_cat_ids = [cid for cid, _ in sorted(cat_totals.items(), key=lambda x: x[1], reverse=True)[:8]]
+        top_cat_id_set = set(top_cat_ids)
+        has_other = any(
+            cid not in top_cat_id_set for cmap in nested.values() for cid in cmap.keys()
         )
+        cat_legend = [
+            {
+                "key": _cat_display_name(cid),
+                "color": categories[cid].color if cid in categories else "#94A3B8",
+            }
+            for cid in top_cat_ids
+        ]
+        if has_other:
+            cat_legend.append({"key": "Other Categories", "color": "#94A3B8"})
+
+        rows = []
+        for aid, cmap in nested.items():
+            acc = accounts_map.get(aid)
+            total_a = sum(cmap.values(), Decimal("0.00"))
+            row: dict[str, Any] = {
+                "account_id": str(aid),
+                "account_name": acc.name if acc else "Unknown Account",
+                "total": float(total_a.quantize(Decimal("0.01"))),
+            }
+            other_sum = Decimal("0.00")
+            for cid, val in cmap.items():
+                if cid in top_cat_id_set:
+                    row[_cat_display_name(cid)] = float(val.quantize(Decimal("0.01")))
+                else:
+                    other_sum += val
+            if other_sum > 0:
+                row["Other Categories"] = float(other_sum.quantize(Decimal("0.01")))
+            rows.append(row)
+        rows.sort(key=lambda r: r["total"], reverse=True)
+        return {"accounts": rows, "categories": cat_legend}
+
+    by_category = _serialize_cat_totals(cat_spending, "Flexible")
+    income_by_category = _serialize_cat_totals(cat_income, "Income")
+    spending_by_account_category = _serialize_by_account_category(acct_cat_spending, cat_spending)
+    income_by_account_category = _serialize_by_account_category(acct_cat_income, cat_income)
 
     top_merchants = [
         {
@@ -335,9 +442,14 @@ def compute_cash_flow(
     return {
         "display_currency": display_currency,
         "active_month": active_month,
+        "start_date": query_start.isoformat(),
+        "end_date": query_end.isoformat(),
         "summary": active_row,
         "monthly_series": series,
         "by_category": by_category,
+        "income_by_category": income_by_category,
+        "spending_by_account_category": spending_by_account_category,
+        "income_by_account_category": income_by_account_category,
         "top_merchants": top_merchants,
     }
 
@@ -584,6 +696,8 @@ def compute_investments_overview(
     currency_filter: str | None = None,
     months: int = 6,
     account_id: Any | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
 ) -> dict[str, Any]:
     fx = FxConverter(db)
     q = (
@@ -634,7 +748,10 @@ def compute_investments_overview(
 
     # Historical balance snapshots
     today = date.today()
-    cutoff = date(2000, 1, 1) if months <= 0 else (today - timedelta(days=max(31, months * 31)))
+    effective_start = start_date or (date(2000, 1, 1) if months <= 0 else (today - timedelta(days=max(31, months * 31))))
+    effective_end = end_date or today
+    if effective_start > effective_end:
+        effective_start, effective_end = effective_end, effective_start
     snapshots = (
         list(
             db.scalars(
@@ -642,7 +759,8 @@ def compute_investments_overview(
                 .where(
                     and_(
                         BalanceSnapshot.account_id.in_(acct_ids),
-                        BalanceSnapshot.snapshot_date >= cutoff,
+                        BalanceSnapshot.snapshot_date >= effective_start,
+                        BalanceSnapshot.snapshot_date <= effective_end,
                     )
                 )
                 .order_by(BalanceSnapshot.snapshot_date.asc())
@@ -686,7 +804,7 @@ def compute_investments_overview(
         filtered_dates.add(s.snapshot_date)
 
     unique_dates = sorted(filtered_dates)
-    if selected_accounts and (not unique_dates or unique_dates[-1] < today):
+    if selected_accounts and effective_start <= today <= effective_end and (not unique_dates or unique_dates[-1] < today):
         unique_dates.append(today)
 
     history: list[dict[str, Any]] = []
@@ -720,7 +838,8 @@ def compute_investments_overview(
     period_change_pct = 0.0
     if len(history) >= 2:
         first_val = Decimal(str(history[0]["total_value"]))
-        period_change = (total_value - first_val).quantize(Decimal("0.01"))
+        last_val = Decimal(str(history[-1]["total_value"]))
+        period_change = (last_val - first_val).quantize(Decimal("0.01"))
         if first_val > 0:
             period_change_pct = round(float(period_change / first_val * 100), 2)
 
@@ -735,7 +854,8 @@ def compute_investments_overview(
                 and_(
                     Transaction.account_id.in_(acct_ids),
                     Transaction.is_excluded.is_(False),
-                    Transaction.posted_date >= cutoff,
+                    Transaction.posted_date >= effective_start,
+                    Transaction.posted_date <= effective_end,
                 )
             )
             .options(selectinload(Transaction.category), selectinload(Transaction.account))
@@ -966,11 +1086,15 @@ def compute_year_over_year(
     db: Session,
     display_currency: str = "USD",
     currency_filter: str | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
 ) -> dict[str, Any]:
     """Compute annual opening balance, earnings, expenses, investments, closing balance, and insights."""
     fx = FxConverter(db)
     today = date.today()
     curr_filt = currency_filter.upper() if currency_filter and currency_filter.upper() != "ALL" else None
+    if start_date and end_date and start_date > end_date:
+        start_date, end_date = end_date, start_date
 
     accounts = list(
         db.scalars(
@@ -1000,10 +1124,15 @@ def compute_year_over_year(
     for s in snapshots:
         snaps_by_acct[s.account_id].append(s)
 
+    tx_conds = [Transaction.is_excluded.is_(False)]
+    if start_date:
+        tx_conds.append(Transaction.posted_date >= start_date)
+    if end_date:
+        tx_conds.append(Transaction.posted_date <= end_date)
     txs = list(
         db.scalars(
             select(Transaction)
-            .where(Transaction.is_excluded.is_(False))
+            .where(and_(*tx_conds))
             .options(selectinload(Transaction.splits))
         ).all()
     )
@@ -1016,6 +1145,10 @@ def compute_year_over_year(
     for t in txs:
         year_set.add(t.posted_date.year)
     for s in snapshots:
+        if start_date and s.snapshot_date < start_date:
+            continue
+        if end_date and s.snapshot_date > end_date:
+            continue
         year_set.add(s.snapshot_date.year)
 
     if not year_set:
