@@ -960,3 +960,304 @@ def compute_investments_overview(
         "allocation": allocation,
         "recent_activity": recent_activity,
     }
+
+
+def compute_year_over_year(
+    db: Session,
+    display_currency: str = "USD",
+    currency_filter: str | None = None,
+) -> dict[str, Any]:
+    """Compute annual opening balance, earnings, expenses, investments, closing balance, and insights."""
+    fx = FxConverter(db)
+    today = date.today()
+    curr_filt = currency_filter.upper() if currency_filter and currency_filter.upper() != "ALL" else None
+
+    accounts = list(
+        db.scalars(
+            select(Account).where(
+                and_(Account.is_hidden.is_(False), Account.include_in_net_worth.is_(True))
+            )
+        ).all()
+    )
+    if curr_filt:
+        accounts = [a for a in accounts if (a.currency or "USD").upper() == curr_filt]
+    accounts_map = {a.id: a for a in accounts}
+    all_accounts_map = {a.id: a for a in db.scalars(select(Account)).all()}
+    acct_ids = list(accounts_map.keys())
+
+    snapshots = (
+        list(
+            db.scalars(
+                select(BalanceSnapshot)
+                .where(BalanceSnapshot.account_id.in_(acct_ids))
+                .order_by(BalanceSnapshot.snapshot_date.asc())
+            ).all()
+        )
+        if acct_ids
+        else []
+    )
+    snaps_by_acct: dict[Any, list[BalanceSnapshot]] = defaultdict(list)
+    for s in snapshots:
+        snaps_by_acct[s.account_id].append(s)
+
+    txs = list(
+        db.scalars(
+            select(Transaction)
+            .where(Transaction.is_excluded.is_(False))
+            .options(selectinload(Transaction.splits))
+        ).all()
+    )
+    if curr_filt:
+        txs = [t for t in txs if (t.currency or "USD").upper() == curr_filt]
+    tx_by_id = {t.id: t for t in txs}
+    categories = {c.id: c for c in db.scalars(select(Category)).all()}
+
+    year_set: set[int] = set()
+    for t in txs:
+        year_set.add(t.posted_date.year)
+    for s in snapshots:
+        year_set.add(s.snapshot_date.year)
+
+    if not year_set:
+        return {
+            "display_currency": display_currency,
+            "years": [],
+            "totals": {
+                "earnings": 0.0,
+                "expenses": 0.0,
+                "investments": 0.0,
+                "net_cash_flow": 0.0,
+                "net_savings": 0.0,
+                "savings_rate": 0.0,
+                "overall_balance_change": 0.0,
+            },
+            "insights": [],
+        }
+
+    years_sorted = sorted(year_set)
+    yearly_flow: dict[int, dict[str, Decimal]] = {
+        y: {
+            "earnings": Decimal("0.00"),
+            "expenses": Decimal("0.00"),
+            "investments": Decimal("0.00"),
+        }
+        for y in years_sorted
+    }
+
+    for tx in txs:
+        yr = tx.posted_date.year
+        if yr not in yearly_flow:
+            continue
+
+        tx_acct = all_accounts_map.get(tx.account_id)
+        if tx.is_transfer:
+            if tx_acct and tx_acct.type == "investment":
+                continue
+            partner = tx_by_id.get(tx.transfer_pair_id) if tx.transfer_pair_id else None
+            if partner is None and tx.transfer_pair_id:
+                partner = db.get(Transaction, tx.transfer_pair_id)
+            partner_acct = all_accounts_map.get(partner.account_id) if partner else None
+            cat = categories.get(tx.category_id)
+            is_inv_dest = bool(partner_acct and partner_acct.type == "investment")
+            is_savings_cat = bool(cat and cat.group_name == "Savings")
+            if is_inv_dest or (partner is None and is_savings_cat):
+                disp_amt = fx.convert(tx.amount, tx.currency, display_currency, tx.posted_date)
+                if disp_amt < 0:
+                    yearly_flow[yr]["investments"] += abs(disp_amt)
+                elif disp_amt > 0:
+                    yearly_flow[yr]["investments"] -= disp_amt
+            continue
+
+        tx_curr = (tx.currency or "USD").upper()
+        raw_parts = (
+            [(sp.category_id or tx.category_id, sp.amount) for sp in tx.splits]
+            if tx.splits
+            else [(tx.category_id, tx.amount)]
+        )
+        for cat_id, raw_amt in raw_parts:
+            amt = fx.convert(raw_amt, tx_curr, display_currency, tx.posted_date)
+            cat = categories.get(cat_id)
+            if cat and cat.group_name == "Transfer":
+                continue
+            if cat and cat.group_name == "Savings":
+                if amt < 0:
+                    yearly_flow[yr]["investments"] += abs(amt)
+                elif amt > 0:
+                    yearly_flow[yr]["investments"] -= amt
+                continue
+            if amt > 0:
+                yearly_flow[yr]["earnings"] += amt
+            elif amt < 0:
+                yearly_flow[yr]["expenses"] += abs(amt)
+
+    def _net_worth_for_year_bound(year: int, is_opening: bool) -> tuple[Decimal, str]:
+        total = Decimal("0.00")
+        used_fallback = False
+        used_prior = False
+        bound_date = date(year - 1, 12, 31) if is_opening else min(date(year, 12, 31), today)
+        fx_date = date(year, 1, 1) if is_opening else bound_date
+
+        for acc in accounts:
+            acc_snaps = snaps_by_acct.get(acc.id, [])
+            chosen: Decimal | None = None
+            if is_opening:
+                # Prefer latest snapshot on or before Dec 31 of prior year
+                for s in acc_snaps:
+                    if s.snapshot_date <= bound_date:
+                        chosen = s.balance
+                    else:
+                        break
+                if chosen is not None:
+                    used_prior = True
+                else:
+                    # Fallback to earliest snapshot inside this year
+                    for s in acc_snaps:
+                        if s.snapshot_date.year == year:
+                            chosen = s.balance
+                            used_fallback = True
+                            break
+            else:
+                for s in acc_snaps:
+                    if s.snapshot_date <= bound_date:
+                        chosen = s.balance
+                    else:
+                        break
+                if chosen is None and year == today.year:
+                    chosen = acc.current_balance
+
+            if chosen is None:
+                continue
+            val = fx.convert(chosen, acc.currency, display_currency, fx_date)
+            if acc.is_liability:
+                total -= abs(val)
+            else:
+                total += val
+
+        source = "prior_year_end" if used_prior and not used_fallback else ("mixed" if used_prior and used_fallback else "earliest_snapshot")
+        return total.quantize(Decimal("0.01")), source
+
+    def _pct_change(curr: Decimal, prev: Decimal) -> float | None:
+        if prev == 0:
+            return None
+        return round(float((curr - prev) / abs(prev) * 100), 1)
+
+    year_rows: list[dict[str, Any]] = []
+    prev_row_dec: dict[str, Decimal] | None = None
+
+    for y in years_sorted:
+        opening_bal, opening_source = _net_worth_for_year_bound(y, is_opening=True)
+        closing_bal, _ = _net_worth_for_year_bound(y, is_opening=False)
+        earn = yearly_flow[y]["earnings"].quantize(Decimal("0.01"))
+        exp = yearly_flow[y]["expenses"].quantize(Decimal("0.01"))
+        inv = yearly_flow[y]["investments"].quantize(Decimal("0.01"))
+        net_savings = (earn - exp).quantize(Decimal("0.01"))
+        cash_left = (earn - exp - inv).quantize(Decimal("0.01"))
+        bal_change = (closing_bal - opening_bal).quantize(Decimal("0.01"))
+        savings_rate = round(float(net_savings / earn * 100), 1) if earn > 0 else 0.0
+        invest_rate = round(float(inv / earn * 100), 1) if earn > 0 else 0.0
+
+        row = {
+            "year": y,
+            "is_ytd": y == today.year,
+            "opening_balance": float(opening_bal),
+            "opening_source": opening_source,
+            "earnings": float(earn),
+            "expenses": float(exp),
+            "investments": float(inv),
+            "cash_left": float(cash_left),
+            "net_savings": float(net_savings),
+            "closing_balance": float(closing_bal),
+            "balance_change": float(bal_change),
+            "savings_rate": savings_rate,
+            "investment_rate": invest_rate,
+            "earnings_yoy_pct": _pct_change(earn, prev_row_dec["earnings"]) if prev_row_dec else None,
+            "expenses_yoy_pct": _pct_change(exp, prev_row_dec["expenses"]) if prev_row_dec else None,
+            "investments_yoy_pct": _pct_change(inv, prev_row_dec["investments"]) if prev_row_dec else None,
+            "closing_yoy_pct": _pct_change(closing_bal, prev_row_dec["closing_balance"]) if prev_row_dec else None,
+        }
+        year_rows.append(row)
+        prev_row_dec = {
+            "earnings": earn,
+            "expenses": exp,
+            "investments": inv,
+            "closing_balance": closing_bal,
+        }
+
+    tot_earn = sum((yearly_flow[y]["earnings"] for y in years_sorted), Decimal("0.00")).quantize(Decimal("0.01"))
+    tot_exp = sum((yearly_flow[y]["expenses"] for y in years_sorted), Decimal("0.00")).quantize(Decimal("0.01"))
+    tot_inv = sum((yearly_flow[y]["investments"] for y in years_sorted), Decimal("0.00")).quantize(Decimal("0.01"))
+    tot_net_savings = (tot_earn - tot_exp).quantize(Decimal("0.01"))
+    tot_cash_left = (tot_earn - tot_exp - tot_inv).quantize(Decimal("0.01"))
+    tot_savings_rate = round(float(tot_net_savings / tot_earn * 100), 1) if tot_earn > 0 else 0.0
+    overall_bal_change = (
+        round(year_rows[-1]["closing_balance"] - year_rows[0]["opening_balance"], 2)
+        if year_rows
+        else 0.0
+    )
+
+    # Plain-English deterministic insights
+    insights: list[dict[str, str]] = []
+    if year_rows:
+        latest = year_rows[-1]
+        best_savings = max(year_rows, key=lambda r: r["net_savings"])
+        if best_savings["net_savings"] > 0:
+            insights.append(
+                {
+                    "title": f"Strongest savings year: {best_savings['year']}",
+                    "detail": f"Kept {best_savings['savings_rate']}% of earnings ({display_currency} {best_savings['net_savings']:,.2f} saved before investments).",
+                    "tone": "positive",
+                }
+            )
+        if len(year_rows) >= 2:
+            prev = year_rows[-2]
+            if latest["earnings_yoy_pct"] is not None:
+                direction = "up" if latest["earnings_yoy_pct"] >= 0 else "down"
+                insights.append(
+                    {
+                        "title": f"Earnings are {direction} {abs(latest['earnings_yoy_pct'])}% vs {prev['year']}",
+                        "detail": f"{latest['year']}{' (YTD)' if latest['is_ytd'] else ''} earnings stand at {display_currency} {latest['earnings']:,.2f} compared to {display_currency} {prev['earnings']:,.2f} in {prev['year']}.",
+                        "tone": "positive" if latest["earnings_yoy_pct"] >= 0 else "warning",
+                    }
+                )
+            if latest["expenses_yoy_pct"] is not None:
+                direction = "higher" if latest["expenses_yoy_pct"] > 0 else "lower"
+                insights.append(
+                    {
+                        "title": f"Spending is {abs(latest['expenses_yoy_pct'])}% {direction} than {prev['year']}",
+                        "detail": f"{latest['year']}{' (YTD)' if latest['is_ytd'] else ''} expenses total {display_currency} {latest['expenses']:,.2f} vs {display_currency} {prev['expenses']:,.2f} in {prev['year']}.",
+                        "tone": "warning" if latest["expenses_yoy_pct"] > 5 else "positive",
+                    }
+                )
+            if overall_bal_change != 0:
+                word = "grew" if overall_bal_change > 0 else "dropped"
+                insights.append(
+                    {
+                        "title": f"Net worth {word} across {len(year_rows)} years",
+                        "detail": f"Moved from {display_currency} {year_rows[0]['opening_balance']:,.2f} to {display_currency} {latest['closing_balance']:,.2f} ({'+' if overall_bal_change > 0 else ''}{display_currency} {overall_bal_change:,.2f}).",
+                        "tone": "positive" if overall_bal_change > 0 else "warning",
+                    }
+                )
+        else:
+            insights.append(
+                {
+                    "title": f"{latest['year']} snapshot ready",
+                    "detail": f"You invested {latest['investment_rate']}% of earnings ({display_currency} {latest['investments']:,.2f}). Import earlier years' statements to unlock year-over-year comparisons.",
+                    "tone": "neutral",
+                }
+            )
+
+    return {
+        "display_currency": display_currency,
+        "years": year_rows,
+        "totals": {
+            "earnings": float(tot_earn),
+            "expenses": float(tot_exp),
+            "investments": float(tot_inv),
+            "cash_left": float(tot_cash_left),
+            "net_savings": float(tot_net_savings),
+            "savings_rate": tot_savings_rate,
+            "overall_balance_change": overall_bal_change,
+        },
+        "insights": insights,
+    }
+

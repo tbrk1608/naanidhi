@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.routers.auth import require_unlocked
-from app.services.analytics import compute_cash_flow, compute_dashboard_overview
+from app.services.analytics import compute_cash_flow, compute_dashboard_overview, compute_year_over_year
 
 router = APIRouter(prefix="/api/analytics", tags=["analytics"], dependencies=[Depends(require_unlocked)])
 
@@ -37,4 +37,17 @@ def cash_flow(
         display_currency=display_currency.upper(),
         currency_filter=currency_filter,
         target_month=target_month,
+    )
+
+
+@router.get("/year-over-year")
+def year_over_year(
+    display_currency: str = Query(default="USD"),
+    currency_filter: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> dict:
+    return compute_year_over_year(
+        db,
+        display_currency=display_currency.upper(),
+        currency_filter=currency_filter,
     )

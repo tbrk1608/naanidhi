@@ -69,6 +69,10 @@ export const api = {
     if (targetMonth) params.set("target_month", targetMonth);
     return request<any>(`/api/analytics/cash-flow?${params.toString()}`);
   },
+  getYearOverYear: (displayCurrency: DisplayCurrency, currencyFilter: RegionFilter) =>
+    request<any>(
+      `/api/analytics/year-over-year?display_currency=${displayCurrency}&currency_filter=${currencyFilter}`
+    ),
   getInvestments: (
     displayCurrency: DisplayCurrency,
     currencyFilter: RegionFilter,

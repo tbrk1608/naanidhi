@@ -6,6 +6,7 @@ import {
   ArrowLeftRight,
   BarChart3,
   CalendarClock,
+  CalendarRange,
   Cpu,
   Landmark,
   LayoutDashboard,
@@ -33,6 +34,7 @@ import { RecurringView } from "@/components/RecurringView";
 import { RulesView } from "@/components/RulesView";
 import { SettingsView } from "@/components/SettingsView";
 import { TransactionsView } from "@/components/TransactionsView";
+import { YearOverYearView } from "@/components/YearOverYearView";
 
 const NAV_ITEMS = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -41,6 +43,7 @@ const NAV_ITEMS = [
   { id: "transactions", label: "Transactions", icon: ArrowLeftRight },
   { id: "budgets", label: "Budgets", icon: PieChart },
   { id: "cashflow", label: "Cash Flow", icon: BarChart3 },
+  { id: "yoy", label: "Year over Year", icon: CalendarRange },
   { id: "recurring", label: "Recurring", icon: CalendarClock },
   { id: "rules", label: "Rules", icon: Sliders },
   { id: "import", label: "Import", icon: Upload },
@@ -346,6 +349,9 @@ export default function VaultFlowApp() {
           )}
           {activeTab === "cashflow" && (
             <CashFlowView displayCurrency={displayCurrency} regionFilter={regionFilter} />
+          )}
+          {activeTab === "yoy" && (
+            <YearOverYearView displayCurrency={displayCurrency} regionFilter={regionFilter} />
           )}
           {activeTab === "recurring" && <RecurringView displayCurrency={displayCurrency} />}
           {activeTab === "rules" && <RulesView />}
