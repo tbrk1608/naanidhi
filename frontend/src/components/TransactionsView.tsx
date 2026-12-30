@@ -90,6 +90,9 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
   const [aiSuggestions, setAiSuggestions] = useState<any[]>([]);
   const [aiCatOverrides, setAiCatOverrides] = useState<Record<string, string>>({});
   const [aiSaveRules, setAiSaveRules] = useState(true);
+  const [aiUseLlm, setAiUseLlm] = useState(true);
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const aiReqIdRef = useRef(0);
 
   const sortedCategories = useMemo(
     () =>
