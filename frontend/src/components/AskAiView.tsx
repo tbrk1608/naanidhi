@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -55,6 +55,8 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
   const [aiPage, setAiPage] = useState(1);
   const [aiTotalPages, setAiTotalPages] = useState(1);
   const [aiTotalMerchants, setAiTotalMerchants] = useState(0);
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const aiReqIdRef = useRef(0);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
 
@@ -109,11 +111,32 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
     return s.suggested_category_id || LEAVE_UNCATEGORIZED;
   }
 
-  async function handleScanWithLocalAi(targetPage = 1) {
+  async function handleScanWithLocalAi(targetPage = 1, useLlm = true) {
+    if (aiAbortRef.current) {
+      aiAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
+    const reqId = ++aiReqIdRef.current;
+
     setScanningAi(true);
-    setAiScanNote(null);
+    setAiScanNote(
+      useLlm
+        ? `Scanning page ${targetPage} with learned history & local Ollama...`
+        : `Loading page ${targetPage} with learned history & keywords...`
+    );
+
+    let timedOut = false;
+    const timer = useLlm
+      ? window.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, 25000)
+      : undefined;
+
     try {
-      const res = await api.aiCategorizeSuggestions(20, true, targetPage);
+      const res = await api.aiCategorizeSuggestions(20, useLlm, targetPage, controller.signal);
+      if (reqId !== aiReqIdRef.current) return;
       setSuggestions(res.suggestions || []);
       setAiPage(res.page || targetPage);
       setAiTotalPages(res.total_pages || 1);
@@ -133,9 +156,20 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
         setAiScanNote("No uncategorized merchants found.");
       }
     } catch (err) {
+      if (reqId !== aiReqIdRef.current) return;
+      if (err instanceof Error && err.name === "AbortError") {
+        if (timedOut) {
+          await handleScanWithLocalAi(targetPage, false);
+          setAiScanNote("Local Ollama took too long — loaded fast history & keyword matches instead.");
+        }
+        return;
+      }
       setAiScanNote(err instanceof Error ? err.message : "Failed to scan uncategorized merchants.");
     } finally {
-      setScanningAi(false);
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (reqId === aiReqIdRef.current) {
+        setScanningAi(false);
+      }
     }
   }
 
@@ -482,7 +516,21 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
                       onClick={() => acceptSuggestion(s)}
                       className="vf-btn-primary text-[11px] py-1 px-2.5 shrink-0 disabled:opacity-40"
                     >
-                      <Check className="w-3 h-3" /> {isUncat ? "Skipped" : "Apply"}
+                      <Check className="w-3 h-3" /> Apply
+                    </button>
+                    <button
+                      type="button"
+                      disabled={applyingAi || isUncat}
+                      onClick={() =>
+                        setCatOverrides((prev) => ({
+                          ...prev,
+                          [s.merchant_name]: LEAVE_UNCATEGORIZED,
+                        }))
+                      }
+                      className="vf-btn-secondary text-[11px] py-1 px-2 shrink-0 disabled:opacity-40"
+                      title="Leave this merchant uncategorized"
+                    >
+                      {isUncat ? "Left" : "Leave"}
                     </button>
                   </div>
                 </div>
@@ -498,7 +546,7 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
               <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  disabled={scanningAi || applyingAi || aiPage <= 1}
+                  disabled={applyingAi || aiPage <= 1}
                   onClick={() => handleScanWithLocalAi(Math.max(1, aiPage - 1))}
                   className="vf-btn-secondary text-[11px] py-1 px-2 disabled:opacity-40"
                 >
@@ -506,7 +554,7 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
                 </button>
                 <button
                   type="button"
-                  disabled={scanningAi || applyingAi || aiPage >= aiTotalPages}
+                  disabled={applyingAi || aiPage >= aiTotalPages}
                   onClick={() => handleScanWithLocalAi(Math.min(aiTotalPages, aiPage + 1))}
                   className="vf-btn-secondary text-[11px] py-1 px-2 disabled:opacity-40"
                 >

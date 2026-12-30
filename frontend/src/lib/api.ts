@@ -334,10 +334,11 @@ export const api = {
   aiAnomalies: (displayCurrency: DisplayCurrency) =>
     request<any>(`/api/ai/anomalies?display_currency=${displayCurrency}`),
   aiCategorySuggestions: () => request<any[]>("/api/ai/category-suggestions"),
-  aiCategorizeSuggestions: (limit = 20, useLlm = true, page = 1) =>
+  aiCategorizeSuggestions: (limit = 20, useLlm = true, page = 1, signal?: AbortSignal) =>
     request<any>("/api/ai/categorize-suggestions", {
       method: "POST",
       body: JSON.stringify({ limit, page_size: limit, page, use_llm: useLlm }),
+      signal,
     }),
   aiCategorizeApply: (
     items: Array<{

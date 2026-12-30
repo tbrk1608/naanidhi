@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   Check,
@@ -223,14 +223,41 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
     }
   }
 
-  async function fetchAiPage(targetPage = 1, targetPageSize = aiPageSize) {
+  async function fetchAiPage(
+    targetPage = 1,
+    targetPageSize = aiPageSize,
+    useLlmOverride?: boolean
+  ) {
+    const useLlm = useLlmOverride ?? aiUseLlm;
+    // Cancel any previous in-flight page scan so pagination never gets stuck
+    if (aiAbortRef.current) {
+      aiAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
+    const reqId = ++aiReqIdRef.current;
+
     setShowAiModal(true);
     setAiLoading(true);
     setAiPage(targetPage);
-    setAiSuggestions([]);
     setAiCatOverrides({});
+
+    let timedOut = false;
+    const timer = useLlm
+      ? window.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, 25000)
+      : undefined;
+
     try {
-      const res = await api.aiCategorizeSuggestions(targetPageSize, true, targetPage);
+      const res = await api.aiCategorizeSuggestions(
+        targetPageSize,
+        useLlm,
+        targetPage,
+        controller.signal
+      );
+      if (reqId !== aiReqIdRef.current) return;
       setAiSuggestions(res.suggestions || []);
       setAiPage(res.page || targetPage);
       setAiTotalPages(res.total_pages || 1);
@@ -242,6 +269,23 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
         total_uncategorized_transactions: res.total_uncategorized_transactions || 0,
       });
     } catch (err) {
+      if (reqId !== aiReqIdRef.current) return;
+      if (err instanceof Error && err.name === "AbortError") {
+        if (timedOut) {
+          // Automatically fall back to fast local-only mode so rows always appear
+          await fetchAiPage(targetPage, targetPageSize, false);
+          setAiMeta((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  ollama_error:
+                    "Local Ollama took too long — loaded fast history & keyword matches instead.",
+                }
+              : prev
+          );
+        }
+        return;
+      }
       setAiMeta({
         ollama_used: false,
         ollama_model: "",
@@ -250,12 +294,15 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
         total_uncategorized_transactions: 0,
       });
     } finally {
-      setAiLoading(false);
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (reqId === aiReqIdRef.current) {
+        setAiLoading(false);
+      }
     }
   }
 
   function openAiCategorizer() {
-    fetchAiPage(1, aiPageSize);
+    fetchAiPage(1, aiPageSize, aiUseLlm);
   }
 
   function getSelectedAiCategory(s: any): string {
@@ -912,14 +959,28 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                     {aiMeta.total_uncategorized_merchants} uncategorized merchant(s) ({aiMeta.total_uncategorized_transactions} txn(s))
                   </span>
                 </div>
-                <label className="flex items-center gap-1.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={aiSaveRules}
-                    onChange={(e) => setAiSaveRules(e.target.checked)}
-                  />
-                  Remember as Rules for future imports
-                </label>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={aiUseLlm}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setAiUseLlm(next);
+                        fetchAiPage(aiPage, aiPageSize, next);
+                      }}
+                    />
+                    Use Local AI (Ollama)
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={aiSaveRules}
+                      onChange={(e) => setAiSaveRules(e.target.checked)}
+                    />
+                    Remember as Rules
+                  </label>
+                </div>
               </div>
             )}
 
@@ -934,14 +995,30 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
 
             <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
               {aiLoading && (
-                <div className="py-10 text-center text-xs" style={{ color: "var(--vf-ink-muted)" }}>
-                  Scanning uncategorized merchants with learned history &amp; local Ollama AI...
+                <div className="py-10 text-center text-xs space-y-3" style={{ color: "var(--vf-ink-muted)" }}>
+                  <p>
+                    {aiUseLlm
+                      ? `Scanning page ${aiPage} with learned history & local Ollama AI...`
+                      : `Loading page ${aiPage} with learned history & local keywords...`}
+                  </p>
+                  {aiUseLlm && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAiUseLlm(false);
+                        fetchAiPage(aiPage, aiPageSize, false);
+                      }}
+                      className="vf-btn-secondary text-xs py-1 px-3"
+                    >
+                      Skip Ollama &amp; load instantly
+                    </button>
+                  )}
                 </div>
               )}
 
               {!aiLoading && aiSuggestions.length === 0 && (
                 <div className="py-10 text-center text-xs" style={{ color: "var(--vf-ink-muted)" }}>
-                  No category suggestions waiting. All recognizable uncategorized merchants are handled!
+                  No category suggestions waiting on this page.
                 </div>
               )}
 
@@ -987,9 +1064,9 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                           {s.reason} · Sample: {formatMoney(s.sample_amount, s.currency)}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <select
-                          className="vf-input text-xs py-1 px-2 max-w-[205px]"
+                          className="vf-input text-xs py-1 px-2 max-w-[190px]"
                           value={chosenCat}
                           onChange={(e) =>
                             setAiCatOverrides((prev) => ({ ...prev, [s.merchant_name]: e.target.value }))
@@ -1007,9 +1084,23 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                           disabled={aiApplying || isUncat}
                           onClick={() => applyAiItems([s])}
                           className="vf-btn-primary text-xs py-1 px-2.5 disabled:opacity-40"
-                          title={isUncat ? "Select a category to approve, or leave uncategorized" : "Approve category"}
+                          title={isUncat ? "Select a category to approve" : "Approve category"}
                         >
-                          <Check className="w-3.5 h-3.5" /> {isUncat ? "Skipped" : "Approve"}
+                          <Check className="w-3.5 h-3.5" /> Approve
+                        </button>
+                        <button
+                          type="button"
+                          disabled={aiApplying || isUncat}
+                          onClick={() =>
+                            setAiCatOverrides((prev) => ({
+                              ...prev,
+                              [s.merchant_name]: LEAVE_UNCATEGORIZED,
+                            }))
+                          }
+                          className="vf-btn-secondary text-xs py-1 px-2 disabled:opacity-40"
+                          title="Leave this merchant uncategorized"
+                        >
+                          {isUncat ? "Left" : "Leave"}
                         </button>
                       </div>
                     </div>
@@ -1027,8 +1118,8 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => fetchAiPage(Math.max(1, aiPage - 1), aiPageSize)}
-                      disabled={aiLoading || aiApplying || aiPage <= 1}
+                      onClick={() => fetchAiPage(Math.max(1, aiPage - 1), aiPageSize, aiUseLlm)}
+                      disabled={aiApplying || aiPage <= 1}
                       className="vf-btn-secondary text-xs py-1 px-2 disabled:opacity-40"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" /> Prev
@@ -1038,8 +1129,8 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                     </span>
                     <button
                       type="button"
-                      onClick={() => fetchAiPage(Math.min(aiTotalPages, aiPage + 1), aiPageSize)}
-                      disabled={aiLoading || aiApplying || aiPage >= aiTotalPages}
+                      onClick={() => fetchAiPage(Math.min(aiTotalPages, aiPage + 1), aiPageSize, aiUseLlm)}
+                      disabled={aiApplying || aiPage >= aiTotalPages}
                       className="vf-btn-secondary text-xs py-1 px-2 disabled:opacity-40"
                     >
                       Next <ChevronRight className="w-3.5 h-3.5" />
@@ -1048,11 +1139,11 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                       aria-label="Merchants per page"
                       className="vf-input text-xs py-1 px-2 ml-1"
                       value={aiPageSize}
-                      disabled={aiLoading || aiApplying}
+                      disabled={aiApplying}
                       onChange={(e) => {
                         const sz = Number(e.target.value);
                         setAiPageSize(sz);
-                        fetchAiPage(1, sz);
+                        fetchAiPage(1, sz, aiUseLlm);
                       }}
                     >
                       {[15, 20, 30, 50].map((sz) => (
@@ -1066,15 +1157,18 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => fetchAiPage(aiPage, aiPageSize)}
-                      disabled={aiLoading || aiApplying}
+                      onClick={() => fetchAiPage(aiPage, aiPageSize, aiUseLlm)}
+                      disabled={aiApplying}
                       className="vf-btn-secondary text-xs"
                     >
                       Re-scan
                     </button>
                     <button
                       type="button"
-                      onClick={() => setShowAiModal(false)}
+                      onClick={() => {
+                        if (aiAbortRef.current) aiAbortRef.current.abort();
+                        setShowAiModal(false);
+                      }}
                       className="vf-btn-secondary text-xs"
                     >
                       Close

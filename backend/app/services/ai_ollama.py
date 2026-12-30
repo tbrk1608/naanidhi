@@ -347,8 +347,7 @@ def _collect_uncategorized_groups(
 
     groups = sorted(
         groups_by_key.values(),
-        key=lambda g: (g["matching_count"], g["sample_tx"].posted_date),
-        reverse=True,
+        key=lambda g: (-g["matching_count"], -(g["sample_tx"].posted_date.toordinal() if g["sample_tx"].posted_date else 0), g["merchant_key"]),
     )
     return categories, known_map, few_shot_examples, groups, len(uncat)
 
@@ -515,6 +514,8 @@ async def suggest_categories_with_ai(
     ollama_error: str | None = None
 
     if use_llm and unmatched_groups and categories:
+        # Cap each Ollama prompt at 20 merchants so large page sizes (30/50) respond quickly
+        llm_batch = unmatched_groups[:20]
         allowed_categories = [
             {
                 "name": c.name,
@@ -531,7 +532,7 @@ async def suggest_categories_with_ai(
                 "currency": g["sample_tx"].currency,
                 "direction": "inflow" if Decimal(g["sample_tx"].amount) > 0 else "outflow",
             }
-            for g in unmatched_groups
+            for g in llm_batch
         ]
 
         examples_text = (
@@ -555,7 +556,7 @@ async def suggest_categories_with_ai(
         )
 
         try:
-            async with httpx.AsyncClient(timeout=45.0) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=3.0)) as client:
                 resp = await client.post(
                     f"{base_url.rstrip('/')}/api/chat",
                     json={
