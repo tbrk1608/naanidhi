@@ -834,11 +834,14 @@ export function ImportView({
                 </div>
               )}
 
-              {p.sample_holdings?.length > 0 && (
-                <div className="overflow-x-auto max-h-56 overflow-y-auto">
+              {p.sample_holdings?.length > 0 && (() => {
+                const hasMultiAcct = p.sample_holdings.some((h: any) => h.account_mask || h.account_name);
+                return (
+                <div className="overflow-x-auto max-h-64 overflow-y-auto">
                   <table className="vf-table w-full text-xs">
                     <thead>
                       <tr>
+                        {hasMultiAcct && <th>Account</th>}
                         <th>Symbol</th>
                         <th>Description</th>
                         <th>Asset Class</th>
@@ -850,6 +853,12 @@ export function ImportView({
                     <tbody>
                       {p.sample_holdings.map((h: any, idx: number) => (
                         <tr key={idx}>
+                          {hasMultiAcct && (
+                            <td className="whitespace-nowrap" style={{ color: "var(--vf-ink-secondary)" }}>
+                              {h.account_name || "Fidelity"}
+                              {h.account_mask ? ` (••••${h.account_mask})` : ""}
+                            </td>
+                          )}
                           <td className="font-semibold">{h.symbol}</td>
                           <td className="truncate max-w-[220px]" style={{ color: "var(--vf-ink-muted)" }}>
                             {h.description}
@@ -867,7 +876,8 @@ export function ImportView({
                     </tbody>
                   </table>
                 </div>
-              )}
+                );
+              })()}
 
               {p.sample_transactions?.length > 0 && (
                 <div className="overflow-x-auto max-h-56 overflow-y-auto">
@@ -957,7 +967,7 @@ export function ImportView({
           <p className="text-xs mb-4" style={{ color: "var(--vf-ink-muted)" }}>
             Drop bank exports into <code>./imports</code> on your laptop (mounted to <code>{watched.imports_dir}</code>) for one-click ingestion.
           </p>
-          <div className="space-y-2 max-h-[32rem] overflow-y-auto pr-1">
+          <div className="space-y-2">
             {watched.files.map((f: any) => (
               <div key={f.filename} className="flex items-center justify-between text-xs py-2 border-b" style={{ borderColor: "var(--vf-border)" }}>
                 <div className="min-w-0 pr-2">
@@ -1028,7 +1038,7 @@ export function ImportView({
 
         <div className="vf-card p-6">
           <h3 className="text-base font-semibold mb-3">Import Batch History</h3>
-          <div className="space-y-2.5 max-h-[32rem] overflow-y-auto pr-1">
+          <div className="space-y-2.5 max-h-72 overflow-y-auto">
             {batches.map((b) => (
               <div key={b.id} className="flex items-center justify-between gap-2 text-xs py-2 border-b" style={{ borderColor: "var(--vf-border)" }}>
                 <div className="min-w-0">

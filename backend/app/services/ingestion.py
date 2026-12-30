@@ -188,7 +188,7 @@ def preview_statement(
                 "account_mask": h.account_mask,
                 "account_name": h.account_name,
             }
-            for h in stmt.holdings[:15]
+            for h in stmt.holdings[:40]
         ],
         "ending_balance": str(stmt.ending_balance) if stmt.ending_balance is not None else None,
         "balance_date": stmt.balance_date.isoformat() if stmt.balance_date else None,
@@ -391,9 +391,11 @@ def commit_statement(
         stmt.account_type_hint = norm_type
 
     account = db.get(Account, account_id) if account_id else match_best_account(db, stmt)
+    account_auto_created = False
     if account is not None and norm_type is not None and account.type != norm_type:
         account.type = norm_type
     if account is None:
+        account_auto_created = True
         # Auto-create institution & account if requested or unmatched
         inst = db.scalar(select(Institution).where(Institution.parser_preset == stmt.institution_preset))
         if inst is None:
@@ -582,6 +584,15 @@ def commit_statement(
             if not latest_snap or snap_date >= latest_snap.snapshot_date:
                 a_obj.current_balance = total_val.quantize(Decimal("0.01"))
             _upsert_balance_snapshot(db, a_obj, snap_date, total_val.quantize(Decimal("0.01")), source="statement")
+
+        # Avoid leaving an empty unmasked placeholder account (e.g. "Fidelity (Investment)")
+        if account_auto_created and not new_txs and account.id not in acct_totals and acct_totals:
+            first_real_id = next(iter(acct_totals.keys()))
+            batch.account_id = first_real_id
+            old_placeholder = account
+            account = acct_objs[first_real_id]
+            db.delete(old_placeholder)
+            db.flush()
 
     elif stmt.ending_balance is not None:
         bal_val = abs(stmt.ending_balance) if account.is_liability else stmt.ending_balance
