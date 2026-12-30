@@ -397,3 +397,60 @@ def test_all_bank_pdf_parsers(monkeypatch):
         assert stmt.ending_balance == exp_bal, f"{fname}: got {stmt.ending_balance}"
         assert stmt.transactions[0].posted_date.isoformat() == exp_dt, f"{fname}: got {stmt.transactions[0].posted_date}"
         assert stmt.transactions[0].amount == exp_amt, f"{fname}: got {stmt.transactions[0].amount}"
+
+
+def test_fidelity_consolidated_multi_account_pdf():
+    from app.services.parsers.fidelity import FidelityParser
+
+    pages = [
+        "INVESTMENT REPORT\nDecember 1, 2026 - December 31, 2026\nYour Portfolio Value: $193,800.50\n",
+        (
+            "Portfolio Summary\nAccounts Included in This Report\n"
+            "Rollover IRA Z28-539629 $95,000.00 $102,450.25\n"
+            "Individual Brokerage X12-345678 $70,000.00 $78,350.25\n"
+            "529 College Savings 333-444555 $12,500.00 $13,000.00\n"
+        ),
+        (
+            "Holdings Account # Z28-539629\nROLLOVER IRA\n"
+            "Description Beginning Market Value Quantity Price Per Unit Ending Market Value Total Cost Basis Unrealized Gain/Loss\n"
+            "Core Account\n"
+            "FIDELITY GOVERNMENT MONEY MARKET (SPAXX) $2,400.00 2,450.250 $1.0000 $2,450.25 not applicable not applicable\n"
+            "Mutual Funds\n"
+            "FIDELITY 500 INDEX FUND (FXAIX) $92,600.00 500.000 $200.0000 $100,000.00 c $75,000.00 $25,000.00\n"
+        ),
+        (
+            "Activity Account # Z28-539629\nROLLOVER IRA\n"
+            "Dividends, Interest & Other Income\n"
+            "12/15 FIDELITY 500 INDEX FUND (FXAIX) Dividend Received $412.50\n"
+            "Securities Bought & Sold\n"
+            "12/15 FIDELITY 500 INDEX FUND (FXAIX) Reinvestment 2.063 $200.00 −$412.50\n"
+            "Daily Additions and Subtractions\n"
+            "12/15 SPAXX Purchase into Core Account $412.50\n"
+        ),
+        (
+            "Holdings Account # X12-345678\nIndividual - TOD\n"
+            "Description Beginning Market Value Quantity Price Per Unit Ending Market Value Total Cost Basis Unrealized Gain/Loss\n"
+            "Stocks\n"
+            "APPLE INC (AAPL) $70,000.00 356.137 $220.0000 $78,350.25 $60,000.00 $18,350.25\n"
+            "Activity\n"
+            "Deposits & Withdrawals\n"
+            "12/02 Electronic Funds Transfer Received $2,500.00 12/18 ATM Withdrawal −$200.00\n"
+        ),
+        (
+            "Account Summary Account # 333-444555\n529 College Savings\nAccount Value: $13,000.00\n"
+            "Holdings\n"
+            "Description Percent of Total Value Quantity Unit Price Ending Value\n"
+            "NH PORTFOLIO 2039 (FIDELITY INDEX) 100.00% 650.000 $20.0000 $13,000.00\n"
+            "Activity\nDeposits\n12/12 529 Automatic Contribution $500.00\n"
+        ),
+    ]
+    stmt = FidelityParser()._parse_pdf_pages("Fidelity_Statement_Dec_2026.pdf", pages)
+    assert len(stmt.account_summaries) == 3
+    assert {s.account_mask for s in stmt.account_summaries} == {"9629", "5678", "4555"}
+    assert stmt.ending_balance == Decimal("193800.50")
+    assert len(stmt.holdings) == 4
+    assert len(stmt.transactions) == 5
+    assert sum(1 for t in stmt.transactions if t.account_mask == "9629") == 2
+    assert sum(1 for t in stmt.transactions if t.account_mask == "5678") == 2
+    assert sum(1 for t in stmt.transactions if t.account_mask == "4555") == 1
+

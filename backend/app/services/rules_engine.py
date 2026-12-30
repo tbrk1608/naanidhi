@@ -123,10 +123,19 @@ def apply_rules_to_transactions(
 
 
 def apply_fallback_category_hints(db: Session, tx: Transaction, bank_category: str | None = None) -> None:
-    """If no user rule matched, map obvious keywords or bank categories cleanly."""
+    """If no user rule matched, map exact parser hints or obvious keywords cleanly."""
     if tx.category_id is not None:
         return
     categories = {c.name.lower(): c for c in db.scalars(select(Category)).all()}
+
+    if bank_category:
+        direct_cat = categories.get(bank_category.strip().lower())
+        if direct_cat:
+            tx.category_id = direct_cat.id
+            if direct_cat.group_name == "Transfer":
+                tx.is_transfer = True
+            return
+
     haystack = f"{tx.merchant_name} {tx.raw_description} {bank_category or ''}".lower()
 
     keyword_map = [

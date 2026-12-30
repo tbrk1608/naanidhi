@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Bookmark,
   CheckCircle2,
+  Eye,
   FileSpreadsheet,
   FolderOpen,
   RotateCcw,
@@ -314,7 +315,11 @@ export function ImportView({
 
   async function handleFilesChosen(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
-    const arr = Array.from(fileList);
+    await loadFilesForPreview(Array.from(fileList));
+  }
+
+  async function loadFilesForPreview(arr: File[]) {
+    if (!arr.length) return;
     setSelectedFiles(arr);
     setSelectedAccountId("");
     setNewAccountName("");
@@ -330,6 +335,24 @@ export function ImportView({
       setLocalCsvHeaders(headers);
     }
     await runPreview(arr, "auto", undefined, {}, {});
+  }
+
+  async function handlePreviewWatchedFile(filename: string) {
+    setBusy(true);
+    setErrors([]);
+    try {
+      const watchedFile = await api.fetchWatchedFile(filename);
+      await loadFilesForPreview([watchedFile]);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (err) {
+      setErrors([
+        {
+          filename,
+          error: err instanceof Error ? err.message : `Failed to preview ${filename}.`,
+        },
+      ]);
+      setBusy(false);
+    }
   }
 
   const singleHeaders: string[] =
@@ -372,7 +395,7 @@ export function ImportView({
           Drop statements from any bank — CSV, Excel, OFX/QFX, or PDF
         </h2>
         <p className="text-xs max-w-2xl mx-auto mt-1.5 mb-5" style={{ color: "var(--vf-ink-muted)" }}>
-          Works universally with any bank using auto-detected CSV/Excel/PDF parsing and saved mapping templates, plus specialized presets for Chase, Amex, Capital One, Discover, Marcus, Wealthfront, Fidelity (Activity &amp; Positions), and IDFC First. 100% parsed locally inside Docker.
+          Works universally with any bank using auto-detected CSV/Excel/PDF parsing and saved mapping templates, plus specialized presets for Chase, Amex, Capital One, Discover, Marcus, Wealthfront, Fidelity (Activity/Positions CSV &amp; Consolidated PDF), and IDFC First. 100% parsed locally inside Docker.
         </p>
         <button
           onClick={() => fileInputRef.current?.click()}
@@ -387,24 +410,50 @@ export function ImportView({
       {/* Commit Success Banner */}
       {commitResult && commitResult.length > 0 && (
         <div
-          className="vf-card p-5 space-y-2"
+          className="vf-card p-5 space-y-2.5"
           style={{ backgroundColor: "var(--vf-positive-soft)", borderColor: "var(--vf-positive)" }}
         >
           <div className="flex items-center gap-2 font-semibold text-sm" style={{ color: "var(--vf-positive)" }}>
             <CheckCircle2 className="w-4 h-4" /> Imported {commitResult.length} statement(s)
           </div>
           {commitResult.map((r) => (
-            <div key={r.batch_id} className="text-xs flex flex-wrap gap-3 tabular-nums">
-              <strong>{r.filename}</strong>
-              <span>→ {r.account_name}</span>
-              {r.account_type && (
-                <span className="capitalize">({r.account_type})</span>
+            <div key={r.batch_id} className="space-y-1.5">
+              <div className="text-xs flex flex-wrap gap-3 tabular-nums">
+                <strong>{r.filename}</strong>
+                <span>→ {r.account_name}</span>
+                {r.account_type && !(r.accounts_imported?.length > 1) && (
+                  <span className="capitalize">({r.account_type})</span>
+                )}
+                <span>+{r.rows_imported} new</span>
+                <span>{r.rows_skipped_duplicate} duplicate(s) skipped</span>
+                {r.holdings_imported > 0 && <span>{r.holdings_imported} holding(s) saved</span>}
+                {r.transfers_paired > 0 && <span>{r.transfers_paired} transfer(s) paired</span>}
+                {r.balance_extracted && <span>Total balance: {r.balance_extracted}</span>}
+              </div>
+              {r.accounts_imported?.length > 1 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+                  {r.accounts_imported.map((acct: any) => (
+                    <div
+                      key={acct.account_id}
+                      className="rounded-lg border px-3 py-2 text-xs tabular-nums"
+                      style={{
+                        borderColor: "var(--vf-border)",
+                        backgroundColor: "var(--vf-surface)",
+                      }}
+                    >
+                      <div className="font-semibold truncate">
+                        {acct.account_name}
+                        {acct.account_mask ? ` (••••${acct.account_mask})` : ""}
+                      </div>
+                      <div className="flex flex-wrap gap-2 mt-0.5 text-[11px]" style={{ color: "var(--vf-ink-muted)" }}>
+                        <span>{formatMoney(acct.balance, "USD")}</span>
+                        <span>· {acct.holdings_imported ?? 0} holdings</span>
+                        <span>· {acct.transactions_imported ?? 0} txns</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
-              <span>+{r.rows_imported} new</span>
-              <span>{r.rows_skipped_duplicate} duplicate(s) skipped</span>
-              {r.holdings_imported > 0 && <span>{r.holdings_imported} holding(s) saved</span>}
-              {r.transfers_paired > 0 && <span>{r.transfers_paired} transfer(s) paired</span>}
-              {r.balance_extracted && <span>Balance updated: {r.balance_extracted}</span>}
             </div>
           ))}
         </div>
@@ -529,7 +578,7 @@ export function ImportView({
                   <option value="discover">Discover (CSV/PDF)</option>
                   <option value="marcus">Marcus (CSV/PDF)</option>
                   <option value="wealthfront">Wealthfront (CSV/PDF)</option>
-                  <option value="fidelity">Fidelity (Activity/Positions CSV)</option>
+                  <option value="fidelity">Fidelity (CSV &amp; Consolidated PDF)</option>
                   <option value="idfc_first">IDFC First India (XLSX/CSV/PDF)</option>
                   <option value="ofx_qfx">OFX / QFX</option>
                 </optgroup>
@@ -834,6 +883,50 @@ export function ImportView({
                 </div>
               )}
 
+              {p.detected_accounts?.length > 1 && (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold">
+                    Detected Accounts ({p.detected_accounts.length})
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {p.detected_accounts.map((acct: any) => (
+                      <div
+                        key={acct.account_mask}
+                        className="rounded-lg border px-3 py-2 text-xs tabular-nums"
+                        style={{
+                          borderColor: "var(--vf-border)",
+                          backgroundColor: "var(--vf-surface-subtle)",
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold truncate">{acct.account_name}</span>
+                          <span
+                            className="vf-badge text-[10px] shrink-0"
+                            style={{ backgroundColor: "var(--vf-surface)", color: "var(--vf-ink-secondary)" }}
+                          >
+                            ••••{acct.account_mask}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px]" style={{ color: "var(--vf-ink-muted)" }}>
+                          {acct.ending_balance && (
+                            <span className="font-medium" style={{ color: "var(--vf-ink)" }}>
+                              {formatMoney(acct.ending_balance, acct.currency || p.currency)}
+                            </span>
+                          )}
+                          <span>· {acct.holdings_count ?? 0} holdings</span>
+                          <span>· {acct.transactions_count ?? 0} txns</span>
+                        </div>
+                        <div className="text-[10px] mt-0.5 truncate" style={{ color: "var(--vf-ink-muted)" }}>
+                          {acct.matched_account_name
+                            ? `Matches: ${acct.matched_account_name}`
+                            : "Will create new account"}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {p.sample_holdings?.length > 0 && (() => {
                 const hasMultiAcct = p.sample_holdings.some((h: any) => h.account_mask || h.account_name);
                 return (
@@ -879,12 +972,15 @@ export function ImportView({
                 );
               })()}
 
-              {p.sample_transactions?.length > 0 && (
+              {p.sample_transactions?.length > 0 && (() => {
+                const hasMultiTxAcct = p.sample_transactions.some((t: any) => t.account_mask || t.account_name);
+                return (
                 <div className="overflow-x-auto max-h-56 overflow-y-auto">
                   <table className="vf-table w-full text-xs">
                     <thead>
                       <tr>
                         <th>Date</th>
+                        {hasMultiTxAcct && <th>Account</th>}
                         <th>Merchant</th>
                         <th>Raw Description</th>
                         <th>Status</th>
@@ -892,9 +988,15 @@ export function ImportView({
                       </tr>
                     </thead>
                     <tbody>
-                      {p.sample_transactions.slice(0, 10).map((t: any, idx: number) => (
+                      {p.sample_transactions.slice(0, 15).map((t: any, idx: number) => (
                         <tr key={idx}>
                           <td className="tabular-nums whitespace-nowrap">{formatShortDate(t.posted_date)}</td>
+                          {hasMultiTxAcct && (
+                            <td className="whitespace-nowrap" style={{ color: "var(--vf-ink-secondary)" }}>
+                              {t.account_name || p.institution_name}
+                              {t.account_mask ? ` (••••${t.account_mask})` : ""}
+                            </td>
+                          )}
                           <td className="font-medium">{t.merchant_name}</td>
                           <td className="truncate max-w-[240px]" style={{ color: "var(--vf-ink-muted)" }}>
                             {t.raw_description}
@@ -914,7 +1016,8 @@ export function ImportView({
                     </tbody>
                   </table>
                 </div>
-              )}
+                );
+              })()}
             </div>
             );
           })}
@@ -965,7 +1068,7 @@ export function ImportView({
             </div>
           </div>
           <p className="text-xs mb-4" style={{ color: "var(--vf-ink-muted)" }}>
-            Drop bank exports into <code>./imports</code> on your laptop (mounted to <code>{watched.imports_dir}</code>) for one-click ingestion.
+            Drop bank exports into <code>./imports</code> on your laptop (mounted to <code>{watched.imports_dir}</code>) for one-click ingestion, or click <strong>Preview</strong> to inspect detected accounts first.
           </p>
           <div className="space-y-2 max-h-[32rem] overflow-y-auto pr-1">
             {watched.files.map((f: any) => (
@@ -974,58 +1077,70 @@ export function ImportView({
                   <div className="font-medium truncate">{f.filename}</div>
                   <div style={{ color: "var(--vf-ink-muted)" }}>{(f.size_bytes / 1024).toFixed(1)} KB</div>
                 </div>
-                {f.already_imported ? (
-                  <span className="vf-badge" style={{ backgroundColor: "var(--vf-surface-subtle)", color: "var(--vf-ink-muted)" }}>
-                    Already imported
-                  </span>
-                ) : (
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
+                    type="button"
                     disabled={busy}
-                    onClick={async () => {
-                      setBusy(true);
-                      setErrors([]);
-                      setCommitResult(null);
-                      try {
-                        const res = await api.ingestWatchedFile(f.filename);
-                        setCommitResult([res]);
-                        await loadMeta();
-                        onImported();
-                      } catch (err) {
-                        setErrors([
-                          {
-                            filename: f.filename,
-                            error: err instanceof Error ? err.message : `Failed to import ${f.filename}.`,
-                          },
-                        ]);
-                        try {
-                          const watchedFile = await api.fetchWatchedFile(f.filename);
-                          setSelectedFiles([watchedFile]);
-                          setPreviews([]);
-                          setSelectedAccountId("");
-                          setSnapshotDate("");
-                          setAccountTypeOverrides({});
-                          setForcedPreset("auto");
-                          if (isTabularFilename(f.filename)) {
-                            const headers = await extractFileHeaders(watchedFile);
-                            setLocalCsvHeaders(headers);
-                            setUseCustomCsv(true);
-                          } else {
-                            setLocalCsvHeaders([]);
-                            setUseCustomCsv(false);
-                          }
-                          window.scrollTo({ top: 0, behavior: "smooth" });
-                        } catch {
-                          // keep original import error visible
-                        }
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                    className="vf-btn-primary text-xs py-1 px-2.5"
+                    onClick={() => handlePreviewWatchedFile(f.filename)}
+                    className="vf-btn-secondary text-xs py-1 px-2"
+                    title="Inspect detected accounts, holdings, and transactions before importing"
                   >
-                    Import Now
+                    <Eye className="w-3.5 h-3.5" />
+                    Preview
                   </button>
-                )}
+                  {f.already_imported ? (
+                    <span className="vf-badge" style={{ backgroundColor: "var(--vf-surface-subtle)", color: "var(--vf-ink-muted)" }}>
+                      Already imported
+                    </span>
+                  ) : (
+                    <button
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        setErrors([]);
+                        setCommitResult(null);
+                        try {
+                          const res = await api.ingestWatchedFile(f.filename);
+                          setCommitResult([res]);
+                          await loadMeta();
+                          onImported();
+                        } catch (err) {
+                          setErrors([
+                            {
+                              filename: f.filename,
+                              error: err instanceof Error ? err.message : `Failed to import ${f.filename}.`,
+                            },
+                          ]);
+                          try {
+                            const watchedFile = await api.fetchWatchedFile(f.filename);
+                            setSelectedFiles([watchedFile]);
+                            setPreviews([]);
+                            setSelectedAccountId("");
+                            setSnapshotDate("");
+                            setAccountTypeOverrides({});
+                            setForcedPreset("auto");
+                            if (isTabularFilename(f.filename)) {
+                              const headers = await extractFileHeaders(watchedFile);
+                              setLocalCsvHeaders(headers);
+                              setUseCustomCsv(true);
+                            } else {
+                              setLocalCsvHeaders([]);
+                              setUseCustomCsv(false);
+                            }
+                            window.scrollTo({ top: 0, behavior: "smooth" });
+                          } catch {
+                            // keep original import error visible
+                          }
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="vf-btn-primary text-xs py-1 px-2.5"
+                    >
+                      Import Now
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
             {watched.files.length === 0 && (

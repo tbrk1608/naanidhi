@@ -45,6 +45,15 @@ class ParsedHolding:
 
 
 @dataclass
+class ParsedAccountSummary:
+    account_mask: str
+    account_name: str
+    account_type_hint: str = "investment"
+    ending_balance: Decimal | None = None
+    currency: str = "USD"
+
+
+@dataclass
 class ParsedStatement:
     parser_name: str
     institution_preset: str
@@ -54,6 +63,7 @@ class ParsedStatement:
     account_mask: str | None = None
     transactions: list[ParsedTransaction] = field(default_factory=list)
     holdings: list[ParsedHolding] = field(default_factory=list)
+    account_summaries: list[ParsedAccountSummary] = field(default_factory=list)
     ending_balance: Decimal | None = None
     balance_date: date | None = None
     warnings: list[str] = field(default_factory=list)
@@ -63,8 +73,12 @@ def parse_decimal(value: Any) -> Decimal | None:
     if value is None:
         return None
     text = str(value).strip()
-    if not text or text in ("-", "--", "N/A", "n/a", "None"):
+    if not text or text in ("-", "--", "—", "–", "N/A", "n/a", "None"):
         return None
+
+    # Normalize Unicode minus (−) and leading figure/en dashes to ASCII minus
+    text = text.replace("\u2212", "-").replace("\u2012", "-").replace("\u00a0", " ")
+    text = re.sub(r"^\u2013(?=\s*[$₹€£¥₩₱\d])", "-", text)
 
     negative = False
     if text.startswith("(") and text.endswith(")"):

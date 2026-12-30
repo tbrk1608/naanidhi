@@ -25,7 +25,12 @@ from app.models import (
 )
 from app.services.fx import FxConverter, ensure_currency_registered
 from app.services.parsers import detect_and_parse
-from app.services.parsers.base import ParsedHolding, ParsedStatement, compute_import_hash
+from app.services.parsers.base import (
+    ParsedAccountSummary,
+    ParsedHolding,
+    ParsedStatement,
+    compute_import_hash,
+)
 from app.services.recurring import detect_recurring_series
 from app.services.rules_engine import (
     apply_fallback_category_hints,
@@ -100,18 +105,22 @@ def match_best_account(db: Session, stmt: ParsedStatement) -> Account | None:
 
 
 def _compute_hashes_for_statement(account_key: str, stmt: ParsedStatement) -> list[str]:
-    seen_keys: Counter[tuple[str, str, str, str]] = Counter()
+    return _compute_hashes_by_account([account_key] * len(stmt.transactions), stmt.transactions)
+
+
+def _compute_hashes_by_account(account_keys: list[str], transactions: list[Any]) -> list[str]:
+    seen_by_acct: dict[str, Counter[tuple[str, str, str, str]]] = defaultdict(Counter)
     hashes: list[str] = []
-    for tx in stmt.transactions:
+    for acct_key, tx in zip(account_keys, transactions):
         base_tuple = (
             tx.posted_date.isoformat(),
             f"{tx.amount:.2f}",
             tx.currency.upper(),
             " ".join(tx.raw_description.strip().lower().split()),
         )
-        occ = seen_keys[base_tuple]
-        seen_keys[base_tuple] += 1
-        hashes.append(compute_import_hash(account_key, tx, occurrence_index=occ))
+        occ = seen_by_acct[acct_key][base_tuple]
+        seen_by_acct[acct_key][base_tuple] += 1
+        hashes.append(compute_import_hash(acct_key, tx, occurrence_index=occ))
     return hashes
 
 
@@ -146,12 +155,83 @@ def preview_statement(
     if norm_type is not None:
         stmt.account_type_hint = norm_type
 
+    # Summarize distinct accounts detected in consolidated statements (e.g. Fidelity PDF / multi-account Positions CSV)
+    all_accts = list(db.scalars(select(Account)).all())
+    insts_by_id = {i.id: i for i in db.scalars(select(Institution)).all()}
+    detected_accounts: list[dict[str, Any]] = []
+    mask_to_existing: dict[str, Account] = {}
+    mask_to_name: dict[str, str] = {}
+
+    summaries = list(stmt.account_summaries or [])
+    if not summaries:
+        # Synthesize summaries if multiple masks appear across holdings/transactions without explicit summaries
+        extra_masks = sorted(
+            {m for m in [*(h.account_mask for h in stmt.holdings), *(t.account_mask for t in stmt.transactions)] if m}
+        )
+        if len(extra_masks) > 1:
+            for em in extra_masks:
+                h_name = next((h.account_name for h in stmt.holdings if h.account_mask == em and h.account_name), None)
+                summaries.append(
+                    ParsedAccountSummary(
+                        account_mask=em,
+                        account_name=h_name or f"{stmt.institution_name} ({em})",
+                        account_type_hint=stmt.account_type_hint or "investment",
+                        ending_balance=None,
+                        currency=stmt.currency,
+                    )
+                )
+
+    for summary in summaries:
+        s_mask = summary.account_mask
+        mask_to_name[s_mask] = summary.account_name
+        h_count = sum(1 for h in stmt.holdings if h.account_mask == s_mask)
+        t_count = sum(1 for t in stmt.transactions if t.account_mask == s_mask)
+        h_val = sum((h.current_value for h in stmt.holdings if h.account_mask == s_mask), Decimal("0.00"))
+        bal = summary.ending_balance if summary.ending_balance is not None else (h_val if h_count > 0 else None)
+        existing_match = next(
+            (
+                a
+                for a in all_accts
+                if a.mask_last4 == s_mask
+                and (
+                    not insts_by_id.get(a.institution_id)
+                    or insts_by_id[a.institution_id].parser_preset == stmt.institution_preset
+                )
+            ),
+            None,
+        )
+        if existing_match:
+            mask_to_existing[s_mask] = existing_match
+        detected_accounts.append(
+            {
+                "account_mask": s_mask,
+                "account_name": summary.account_name,
+                "account_type": summary.account_type_hint,
+                "ending_balance": str(bal) if bal is not None else None,
+                "holdings_count": h_count,
+                "transactions_count": t_count,
+                "currency": summary.currency,
+                "matched_account_name": existing_match.name if existing_match else None,
+            }
+        )
+
     matched_account = db.get(Account, account_id) if account_id else match_best_account(db, stmt)
-    acct_key = str(matched_account.id) if matched_account else f"unmatched:{stmt.institution_preset}"
-    hashes = _compute_hashes_for_statement(acct_key, stmt)
+    is_multi_preview = len(detected_accounts) > 1 and account_id is None
+    default_acct_key = str(matched_account.id) if matched_account else f"unmatched:{stmt.institution_preset}"
+
+    tx_acct_keys: list[str] = []
+    has_any_matched_acct = matched_account is not None or bool(mask_to_existing)
+    for tx in stmt.transactions:
+        if is_multi_preview and tx.account_mask:
+            ex = mask_to_existing.get(tx.account_mask)
+            tx_acct_keys.append(str(ex.id) if ex else f"unmatched:{stmt.institution_preset}:{tx.account_mask}")
+        else:
+            tx_acct_keys.append(default_acct_key)
+
+    hashes = _compute_hashes_by_account(tx_acct_keys, stmt.transactions)
 
     existing_hashes: set[str] = set()
-    if matched_account and hashes:
+    if has_any_matched_acct and hashes:
         existing_hashes = set(
             db.scalars(select(Transaction.import_hash).where(Transaction.import_hash.in_(hashes))).all()
         )
@@ -171,7 +251,12 @@ def preview_statement(
         "account_type_hint": stmt.account_type_hint,
         "account_mask": stmt.account_mask,
         "matched_account_id": str(matched_account.id) if matched_account else None,
-        "matched_account_name": matched_account.name if matched_account else None,
+        "matched_account_name": (
+            f"{len(detected_accounts)} accounts detected"
+            if is_multi_preview
+            else (matched_account.name if matched_account else None)
+        ),
+        "detected_accounts": detected_accounts,
         "rows_total": len(stmt.transactions),
         "rows_new": new_count,
         "rows_duplicate": dup_count,
@@ -202,6 +287,8 @@ def preview_statement(
                 "amount": str(tx.amount),
                 "currency": tx.currency,
                 "suggested_category": tx.suggested_category,
+                "account_mask": tx.account_mask,
+                "account_name": mask_to_name.get(tx.account_mask) if tx.account_mask else None,
                 "is_duplicate": hashes[idx] in existing_hashes,
             }
             for idx, tx in enumerate(stmt.transactions[:30])
@@ -390,13 +477,30 @@ def commit_statement(
     if norm_type is not None:
         stmt.account_type_hint = norm_type
 
-    account = db.get(Account, account_id) if account_id else match_best_account(db, stmt)
+    # Collect per-account summaries when a consolidated statement spans multiple accounts
+    summary_by_mask: dict[str, ParsedAccountSummary] = {}
+    for s in (stmt.account_summaries or []):
+        if s.account_mask and s.account_mask not in summary_by_mask:
+            summary_by_mask[s.account_mask] = s
+    # Also discover masks appearing in holdings/transactions not already in account_summaries
+    extra_masks_ordered: list[str] = list(summary_by_mask.keys())
+    for m in [*(h.account_mask for h in stmt.holdings), *(t.account_mask for t in stmt.transactions)]:
+        if m and m not in summary_by_mask and m not in extra_masks_ordered:
+            extra_masks_ordered.append(m)
+
+    is_multi_acct = len(extra_masks_ordered) > 1 and account_id is None
+
+    acct_objs: dict[uuid.UUID, Account] = {}
+    mask_to_acct: dict[str, Account] = {}
+    acct_totals: dict[uuid.UUID, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    acct_auth_bal: dict[uuid.UUID, Decimal] = {}
+    acct_holding_counts: dict[uuid.UUID, int] = defaultdict(int)
+    acct_tx_counts: dict[uuid.UUID, int] = defaultdict(int)
+
+    account: Account | None = None
     account_auto_created = False
-    if account is not None and norm_type is not None and account.type != norm_type:
-        account.type = norm_type
-    if account is None:
-        account_auto_created = True
-        # Auto-create institution & account if requested or unmatched
+
+    if is_multi_acct:
         inst = db.scalar(select(Institution).where(Institution.parser_preset == stmt.institution_preset))
         if inst is None:
             inst = Institution(
@@ -407,23 +511,100 @@ def commit_statement(
             )
             db.add(inst)
             db.flush()
-        type_label = stmt.account_type_hint.replace("_", " ").title()
-        default_name = (
-            f"{inst.name} {type_label} ({stmt.account_mask})"
-            if stmt.account_mask
-            else f"{inst.name} ({type_label})"
-        )
-        account = Account(
-            institution_id=inst.id,
-            name=create_account_name or default_name,
-            type=stmt.account_type_hint,
-            mask_last4=stmt.account_mask,
-            current_balance=stmt.ending_balance or Decimal("0.00"),
-            currency=stmt.currency,
-            include_in_net_worth=True,
-        )
-        db.add(account)
-        db.flush()
+
+        for mask_key in extra_masks_ordered:
+            summary = summary_by_mask.get(mask_key)
+            existing_acc = db.scalar(
+                select(Account).where(
+                    and_(
+                        Account.institution_id == inst.id,
+                        Account.mask_last4 == mask_key,
+                    )
+                )
+            )
+            if existing_acc:
+                target = existing_acc
+            else:
+                holding_name = next(
+                    (h.account_name for h in stmt.holdings if h.account_mask == mask_key and h.account_name),
+                    None,
+                )
+                raw_name = (
+                    (summary.account_name if summary and summary.account_name else None)
+                    or holding_name
+                    or f"{inst.name} ({mask_key})"
+                )
+                if not raw_name.lower().startswith(inst.name.lower()):
+                    raw_name = f"{inst.name} {raw_name}"
+                acct_type = (
+                    norm_type
+                    or (summary.account_type_hint if summary and summary.account_type_hint else None)
+                    or "investment"
+                )
+                target = Account(
+                    institution_id=inst.id,
+                    name=raw_name[:140],
+                    type=acct_type,
+                    mask_last4=mask_key,
+                    current_balance=(summary.ending_balance if summary and summary.ending_balance is not None else Decimal("0.00")),
+                    currency=(summary.currency if summary and summary.currency else stmt.currency),
+                    include_in_net_worth=True,
+                )
+                db.add(target)
+                db.flush()
+            mask_to_acct[mask_key] = target
+            acct_objs[target.id] = target
+            if summary and summary.ending_balance is not None:
+                acct_auth_bal[target.id] = summary.ending_balance.quantize(Decimal("0.01"))
+            if account is None:
+                account = target
+    else:
+        account = db.get(Account, account_id) if account_id else match_best_account(db, stmt)
+        if account is not None and norm_type is not None and account.type != norm_type:
+            account.type = norm_type
+        if account is None:
+            account_auto_created = True
+            inst = db.scalar(select(Institution).where(Institution.parser_preset == stmt.institution_preset))
+            if inst is None:
+                inst = Institution(
+                    name=stmt.institution_name,
+                    parser_preset=stmt.institution_preset,
+                    default_currency=stmt.currency,
+                    country="IN" if stmt.currency == "INR" else "US",
+                )
+                db.add(inst)
+                db.flush()
+            only_summary = next(iter(summary_by_mask.values()), None)
+            if only_summary and only_summary.account_name:
+                raw_name = only_summary.account_name
+                if not raw_name.lower().startswith(inst.name.lower()):
+                    raw_name = f"{inst.name} {raw_name}"
+                default_name = raw_name[:140]
+            else:
+                type_label = stmt.account_type_hint.replace("_", " ").title()
+                default_name = (
+                    f"{inst.name} {type_label} ({stmt.account_mask})"
+                    if stmt.account_mask
+                    else f"{inst.name} ({type_label})"
+                )
+            account = Account(
+                institution_id=inst.id,
+                name=create_account_name or default_name,
+                type=stmt.account_type_hint,
+                mask_last4=stmt.account_mask,
+                current_balance=stmt.ending_balance or Decimal("0.00"),
+                currency=stmt.currency,
+                include_in_net_worth=True,
+            )
+            db.add(account)
+            db.flush()
+        if len(summary_by_mask) == 1:
+            only_summary = next(iter(summary_by_mask.values()))
+            if only_summary.ending_balance is not None and account_id is None:
+                acct_objs[account.id] = account
+                acct_auth_bal[account.id] = only_summary.ending_balance.quantize(Decimal("0.01"))
+
+    assert account is not None
 
     batch = ImportBatch(
         institution_id=account.institution_id,
@@ -438,7 +619,13 @@ def commit_statement(
     db.add(batch)
     db.flush()
 
-    hashes = _compute_hashes_for_statement(str(account.id), stmt)
+    # Resolve target account for every transaction (routes per account_mask on consolidated statements)
+    tx_targets: list[Account] = [
+        (mask_to_acct.get(parsed.account_mask, account) if (is_multi_acct and parsed.account_mask) else account)
+        for parsed in stmt.transactions
+    ]
+    tx_acct_keys = [str(t_acct.id) for t_acct in tx_targets]
+    hashes = _compute_hashes_by_account(tx_acct_keys, stmt.transactions)
     existing_hashes = (
         set(db.scalars(select(Transaction.import_hash).where(Transaction.import_hash.in_(hashes))).all())
         if hashes
@@ -446,6 +633,7 @@ def commit_statement(
     )
 
     new_txs: list[Transaction] = []
+    new_tx_suggested_cats: list[str | None] = []
     skipped = 0
     ext = Path(filename).suffix.lstrip(".").lower() or "csv"
 
@@ -455,12 +643,13 @@ def commit_statement(
             skipped += 1
             continue
         existing_hashes.add(h)
+        target_acct = tx_targets[idx]
         tx = Transaction(
-            account_id=account.id,
+            account_id=target_acct.id,
             import_batch_id=batch.id,
             posted_date=parsed.posted_date,
             amount=parsed.amount,
-            currency=parsed.currency or account.currency,
+            currency=parsed.currency or target_acct.currency,
             raw_description=parsed.raw_description,
             merchant_name=parsed.merchant_name,
             is_pending=parsed.is_pending,
@@ -470,15 +659,16 @@ def commit_statement(
         )
         db.add(tx)
         new_txs.append(tx)
+        new_tx_suggested_cats.append(parsed.suggested_category)
+        acct_tx_counts[target_acct.id] += 1
 
     db.flush()
 
-    # Apply user rules first, then learned merchant history, then fallback keyword hints
+    # Apply user rules first, then learned merchant history, then parser/keyword fallback hints
     apply_rules_to_transactions(db, new_txs)
     apply_learned_merchant_history(db, new_txs)
     for idx, tx in enumerate(new_txs):
-        # Find original suggested category if any
-        apply_fallback_category_hints(db, tx)
+        apply_fallback_category_hints(db, tx, bank_category=new_tx_suggested_cats[idx])
 
     # Pair credit-card payments, transfers, and US->India remittances
     transfers_paired = pair_transfers_and_remittances(db, new_txs)
@@ -491,15 +681,20 @@ def commit_statement(
         inst.last_imported_at = now
 
     holdings_imported = 0
+    accounts_imported: list[dict[str, Any]] = []
+    snap_date = stmt.balance_date or datetime.now(timezone.utc).date()
+
     if stmt.holdings:
-        snap_date = stmt.balance_date or datetime.now(timezone.utc).date()
         distinct_masks = {h.account_mask for h in stmt.holdings if h.account_mask}
-        acct_totals: dict[uuid.UUID, Decimal] = defaultdict(lambda: Decimal("0.00"))
-        acct_objs: dict[uuid.UUID, Account] = {}
+        if is_multi_acct:
+            distinct_masks |= set(mask_to_acct.keys())
         # Aggregate duplicate symbols within the same account/date (rare multi-lot rows)
         grouped: dict[tuple[uuid.UUID, str], dict[str, Any]] = {}
         for h in stmt.holdings:
-            target_acct = _resolve_holding_account(db, stmt, account, account_id, h, distinct_masks)
+            if is_multi_acct and h.account_mask and h.account_mask in mask_to_acct:
+                target_acct = mask_to_acct[h.account_mask]
+            else:
+                target_acct = _resolve_holding_account(db, stmt, account, account_id, h, distinct_masks)
             acct_objs[target_acct.id] = target_acct
             acct_totals[target_acct.id] += h.current_value
             key = (target_acct.id, h.symbol.upper())
@@ -571,23 +766,40 @@ def commit_statement(
                     )
                 )
             holdings_imported += 1
+            acct_holding_counts[target_acct_id] += 1
 
-        for aid, total_val in acct_totals.items():
-            a_obj = acct_objs[aid]
+    if acct_objs:
+        for aid, a_obj in acct_objs.items():
+            # Prefer authoritative Ending Account Value from statement summary when present; else sum of holdings
+            bal_to_save = acct_auth_bal.get(aid)
+            if bal_to_save is None and aid in acct_totals:
+                bal_to_save = acct_totals[aid].quantize(Decimal("0.01"))
             a_obj.last_imported_at = now
-            latest_snap = db.scalar(
-                select(BalanceSnapshot)
-                .where(BalanceSnapshot.account_id == aid)
-                .order_by(BalanceSnapshot.snapshot_date.desc())
-                .limit(1)
+            if bal_to_save is not None:
+                latest_snap = db.scalar(
+                    select(BalanceSnapshot)
+                    .where(BalanceSnapshot.account_id == aid)
+                    .order_by(BalanceSnapshot.snapshot_date.desc())
+                    .limit(1)
+                )
+                if not latest_snap or snap_date >= latest_snap.snapshot_date:
+                    a_obj.current_balance = bal_to_save
+                _upsert_balance_snapshot(db, a_obj, snap_date, bal_to_save, source="statement")
+            accounts_imported.append(
+                {
+                    "account_id": str(a_obj.id),
+                    "account_name": a_obj.name,
+                    "account_mask": a_obj.mask_last4,
+                    "account_type": a_obj.type,
+                    "balance": str(bal_to_save) if bal_to_save is not None else str(a_obj.current_balance),
+                    "holdings_imported": acct_holding_counts.get(aid, 0),
+                    "transactions_imported": acct_tx_counts.get(aid, 0),
+                }
             )
-            if not latest_snap or snap_date >= latest_snap.snapshot_date:
-                a_obj.current_balance = total_val.quantize(Decimal("0.01"))
-            _upsert_balance_snapshot(db, a_obj, snap_date, total_val.quantize(Decimal("0.01")), source="statement")
 
         # Avoid leaving an empty unmasked placeholder account (e.g. "Fidelity (Investment)")
-        if account_auto_created and not new_txs and account.id not in acct_totals and acct_totals:
-            first_real_id = next(iter(acct_totals.keys()))
+        if account_auto_created and not new_txs and account.id not in acct_objs:
+            first_real_id = next(iter(acct_objs.keys()))
             batch.account_id = first_real_id
             old_placeholder = account
             account = acct_objs[first_real_id]
@@ -622,8 +834,13 @@ def commit_statement(
     return {
         "batch_id": str(batch.id),
         "account_id": str(account.id),
-        "account_name": account.name,
+        "account_name": (
+            f"{len(accounts_imported)} accounts ({', '.join(a['account_name'] for a in accounts_imported)})"
+            if len(accounts_imported) > 1
+            else account.name
+        ),
         "account_type": account.type,
+        "accounts_imported": accounts_imported,
         "filename": filename,
         "parser_used": stmt.parser_name,
         "rows_total": len(stmt.transactions),

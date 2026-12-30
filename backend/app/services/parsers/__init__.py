@@ -119,7 +119,7 @@ def _sanitize_statement(stmt: ParsedStatement) -> ParsedStatement:
 
 def _validate_non_empty(filename: str, stmt: ParsedStatement) -> ParsedStatement:
     stmt = _sanitize_statement(stmt)
-    has_data = bool(stmt.transactions or stmt.holdings or stmt.ending_balance is not None)
+    has_data = bool(stmt.transactions or stmt.holdings or stmt.account_summaries or stmt.ending_balance is not None)
     if not has_data:
         ext = filename.rsplit(".", 1)[-1].upper() if "." in filename else "file"
         raise ValueError(
