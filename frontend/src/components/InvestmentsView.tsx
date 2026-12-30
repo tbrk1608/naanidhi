@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -13,9 +13,13 @@ import {
 import {
   ArrowDownRight,
   ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
   Gem,
+  Layers,
   Pencil,
   Plus,
+  Search,
   Trash2,
   TrendingUp,
 } from "lucide-react";
@@ -23,6 +27,7 @@ import { api, CurrencyItem, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
 import { InfoTooltip } from "@/components/InfoTooltip";
 import { DateRangeControl, DateRangeValue } from "@/components/DateRangeControl";
+import { SortableTh, useTableSort } from "@/components/SortableTh";
 
 interface InvestmentsViewProps {
   displayCurrency: DisplayCurrency;
@@ -91,6 +96,12 @@ export function InvestmentsView({
     effective_date: string;
   } | null>(null);
   const [confirmDeleteAsset, setConfirmDeleteAsset] = useState<{ id: string; name: string } | null>(null);
+  const [groupHoldingsByAccount, setGroupHoldingsByAccount] = useState(true);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [holdingSearch, setHoldingSearch] = useState("");
+  const [holdingAssetFilter, setHoldingAssetFilter] = useState("");
+  const [activitySearch, setActivitySearch] = useState("");
+  const [activityCatFilter, setActivityCatFilter] = useState("");
 
   async function load() {
     setLoading(true);
@@ -206,6 +217,138 @@ export function InvestmentsView({
       setConfirmDeleteAsset(null);
     }
   }
+
+  const rawManualAssets: any[] = data?.manual_assets || [];
+  const rawHoldings: any[] = data?.holdings || [];
+  const rawActivity: any[] = data?.recent_activity || [];
+
+  const assetClassOptions = useMemo(() => {
+    const set = new Set<string>();
+    rawHoldings.forEach((h) => {
+      if (h.asset_class) set.add(String(h.asset_class));
+    });
+    return Array.from(set).sort();
+  }, [rawHoldings]);
+
+  const activityCategoryOptions = useMemo(() => {
+    const set = new Set<string>();
+    rawActivity.forEach((t) => {
+      if (t.category_name) set.add(String(t.category_name));
+    });
+    return Array.from(set).sort();
+  }, [rawActivity]);
+
+  const filteredHoldings = useMemo(() => {
+    const q = holdingSearch.trim().toLowerCase();
+    return rawHoldings.filter((h) => {
+      if (holdingAssetFilter && h.asset_class !== holdingAssetFilter) return false;
+      if (q) {
+        const hay = `${h.symbol || ""} ${h.description || ""} ${h.account_name || ""} ${h.asset_class || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [rawHoldings, holdingSearch, holdingAssetFilter]);
+
+  const filteredActivity = useMemo(() => {
+    const q = activitySearch.trim().toLowerCase();
+    return rawActivity.filter((t) => {
+      if (activityCatFilter && t.category_name !== activityCatFilter) return false;
+      if (q) {
+        const hay = `${t.merchant_name || ""} ${t.account_name || ""} ${t.category_name || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [rawActivity, activitySearch, activityCatFilter]);
+
+  const manualSort = useTableSort(
+    rawManualAssets,
+    {
+      name: (a: any) => a.name || "",
+      effective_date: (a: any) => a.effective_date || "",
+      currency: (a: any) => a.currency || "",
+      value: (a: any) => Number(a.display_value ?? a.current_balance ?? 0),
+    },
+    { key: "value", dir: "desc" }
+  );
+
+  const holdingsSort = useTableSort(
+    filteredHoldings,
+    {
+      symbol: (h: any) => h.symbol || "",
+      description: (h: any) => h.description || "",
+      account_name: (h: any) => h.account_name || "",
+      quantity: (h: any) => (h.quantity !== null && h.quantity !== undefined ? Number(h.quantity) : null),
+      last_price: (h: any) => (h.last_price !== null && h.last_price !== undefined ? Number(h.last_price) : null),
+      cost_basis: (h: any) => (h.cost_basis !== null && h.cost_basis !== undefined ? Number(h.cost_basis) : null),
+      current_value: (h: any) => Number(h.current_value ?? 0),
+      total_gain_loss: (h: any) =>
+        h.total_gain_loss !== null && h.total_gain_loss !== undefined ? Number(h.total_gain_loss) : null,
+      weight_pct: (h: any) => Number(h.weight_pct ?? 0),
+    },
+    { key: "current_value", dir: "desc" }
+  );
+
+  const activitySort = useTableSort(
+    filteredActivity,
+    {
+      posted_date: (t: any) => t.posted_date || "",
+      account_name: (t: any) => t.account_name || "",
+      merchant_name: (t: any) => t.merchant_name || "",
+      category_name: (t: any) => t.category_name || "",
+      display_amount: (t: any) => Number(t.display_amount ?? 0),
+    },
+    { key: "posted_date", dir: "desc" }
+  );
+
+  const groupedHoldings = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        accountName: string;
+        items: any[];
+        totalValue: number;
+        totalCostBasis: number;
+        hasCostBasis: boolean;
+        totalGainLoss: number;
+        hasGainLoss: boolean;
+        totalWeight: number;
+      }
+    >();
+    holdingsSort.sorted.forEach((h: any) => {
+      const key = String(h.account_id || h.account_name || "unknown");
+      const name = String(h.account_name || "Investment Account");
+      let grp = map.get(key);
+      if (!grp) {
+        grp = {
+          key,
+          accountName: name,
+          items: [],
+          totalValue: 0,
+          totalCostBasis: 0,
+          hasCostBasis: false,
+          totalGainLoss: 0,
+          hasGainLoss: false,
+          totalWeight: 0,
+        };
+        map.set(key, grp);
+      }
+      grp.items.push(h);
+      grp.totalValue += Number(h.current_value ?? 0);
+      grp.totalWeight += Number(h.weight_pct ?? 0);
+      if (h.cost_basis !== null && h.cost_basis !== undefined) {
+        grp.totalCostBasis += Number(h.cost_basis);
+        grp.hasCostBasis = true;
+      }
+      if (h.total_gain_loss !== null && h.total_gain_loss !== undefined) {
+        grp.totalGainLoss += Number(h.total_gain_loss);
+        grp.hasGainLoss = true;
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => b.totalValue - a.totalValue);
+  }, [holdingsSort.sorted]);
 
   if (loading && !data) {
     return (
@@ -522,15 +665,15 @@ export function InvestmentsView({
             <table className="vf-table w-full text-xs sm:text-sm">
               <thead>
                 <tr>
-                  <th>Asset</th>
-                  <th>Effective Date</th>
-                  <th>Currency</th>
-                  <th className="text-right">Value</th>
+                  <SortableTh label="Asset" sortKey="name" sort={manualSort.sort} onToggle={manualSort.toggleSort} />
+                  <SortableTh label="Effective Date" sortKey="effective_date" sort={manualSort.sort} onToggle={manualSort.toggleSort} />
+                  <SortableTh label="Currency" sortKey="currency" sort={manualSort.sort} onToggle={manualSort.toggleSort} />
+                  <SortableTh label="Value" sortKey="value" sort={manualSort.sort} onToggle={manualSort.toggleSort} align="right" />
                   <th className="text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {manualAssets.map((a: any) => (
+                {manualSort.sorted.map((a: any) => (
                   <tr key={a.id}>
                     <td className="font-medium">{a.name}</td>
                     <td className="text-xs tabular-nums whitespace-nowrap" style={{ color: "var(--vf-ink-muted)" }}>
@@ -632,83 +775,261 @@ export function InvestmentsView({
 
       {/* Holdings Table */}
       <div className="vf-card p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
             <h2 className="text-base font-semibold tracking-tight">Holdings</h2>
             <p className="text-xs mt-0.5" style={{ color: "var(--vf-ink-muted)" }}>
-              Latest positions from Fidelity / investment CSV exports.
+              {filteredHoldings.length} position(s) across {groupedHoldings.length} account(s). Click any column header to sort.
             </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search
+                className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                style={{ color: "var(--vf-ink-muted)" }}
+              />
+              <input
+                type="text"
+                className="vf-input text-xs py-1.5 w-44 sm:w-52"
+                style={{ paddingLeft: "2rem" }}
+                placeholder="Filter symbol or name..."
+                value={holdingSearch}
+                onChange={(e) => setHoldingSearch(e.target.value)}
+              />
+            </div>
+            {assetClassOptions.length > 0 && (
+              <select
+                className="vf-input text-xs py-1.5"
+                value={holdingAssetFilter}
+                onChange={(e) => setHoldingAssetFilter(e.target.value)}
+              >
+                <option value="">All Asset Classes</option>
+                {assetClassOptions.map((cls) => (
+                  <option key={cls} value={cls}>
+                    {cls}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={() => setGroupHoldingsByAccount((v) => !v)}
+              className={groupHoldingsByAccount ? "vf-btn-primary text-xs py-1.5 px-2.5" : "vf-btn-secondary text-xs py-1.5 px-2.5"}
+              title="Toggle grouping holdings by account"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              {groupHoldingsByAccount ? "Grouped by Account" : "Flat List"}
+            </button>
           </div>
         </div>
         <div className="overflow-x-auto">
           <table className="vf-table w-full text-xs sm:text-sm">
             <thead>
               <tr>
-                <th>Symbol</th>
-                <th>Description</th>
-                <th>Account</th>
-                <th className="text-right">Shares</th>
-                <th className="text-right">Price</th>
-                <th className="text-right">Cost Basis</th>
-                <th className="text-right">Value</th>
-                <th className="text-right">Gain / Loss</th>
-                <th className="text-right">Weight</th>
+                <SortableTh label="Symbol" sortKey="symbol" sort={holdingsSort.sort} onToggle={holdingsSort.toggleSort} />
+                <SortableTh label="Description" sortKey="description" sort={holdingsSort.sort} onToggle={holdingsSort.toggleSort} />
+                {!groupHoldingsByAccount && (
+                  <SortableTh label="Account" sortKey="account_name" sort={holdingsSort.sort} onToggle={holdingsSort.toggleSort} />
+                )}
+                <SortableTh label="Shares" sortKey="quantity" sort={holdingsSort.sort} onToggle={holdingsSort.toggleSort} align="right" />
+                <SortableTh label="Price" sortKey="last_price" sort={holdingsSort.sort} onToggle={holdingsSort.toggleSort} align="right" />
+                <SortableTh label="Cost Basis" sortKey="cost_basis" sort={holdingsSort.sort} onToggle={holdingsSort.toggleSort} align="right" />
+                <SortableTh label="Value" sortKey="current_value" sort={holdingsSort.sort} onToggle={holdingsSort.toggleSort} align="right" />
+                <SortableTh label="Gain / Loss" sortKey="total_gain_loss" sort={holdingsSort.sort} onToggle={holdingsSort.toggleSort} align="right" />
+                <SortableTh label="Weight" sortKey="weight_pct" sort={holdingsSort.sort} onToggle={holdingsSort.toggleSort} align="right" />
               </tr>
             </thead>
             <tbody>
-              {data.holdings.map((h: any) => {
-                const gainPos = (h.total_gain_loss ?? 0) >= 0;
-                return (
-                  <tr key={h.id}>
-                    <td className="font-semibold whitespace-nowrap">{h.symbol}</td>
-                    <td className="max-w-[200px] truncate" style={{ color: "var(--vf-ink-secondary)" }}>
-                      {h.description}
-                    </td>
-                    <td className="text-xs whitespace-nowrap" style={{ color: "var(--vf-ink-muted)" }}>
-                      {h.account_name}
-                    </td>
-                    <td className="text-right tabular-nums">
-                      {h.quantity !== null ? Number(h.quantity).toLocaleString(undefined, { maximumFractionDigits: 3 }) : "—"}
-                    </td>
-                    <td className="text-right tabular-nums">
-                      {h.last_price !== null ? formatMoney(h.last_price, h.currency) : "—"}
-                    </td>
-                    <td className="text-right tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>
-                      {h.cost_basis !== null ? formatMoney(h.cost_basis, displayCurrency) : "—"}
-                    </td>
-                    <td className="text-right tabular-nums font-semibold">
-                      {formatMoney(h.current_value, displayCurrency)}
-                    </td>
-                    <td
-                      className="text-right tabular-nums whitespace-nowrap"
-                      style={{
-                        color: h.total_gain_loss === null ? "var(--vf-ink-muted)" : gainPos ? "var(--vf-positive)" : "var(--vf-negative)",
-                      }}
-                    >
-                      {h.total_gain_loss !== null ? (
-                        <>
-                          {formatMoney(h.total_gain_loss, displayCurrency, { signed: true })}
-                          {h.total_gain_loss_pct !== null && (
-                            <span className="text-[11px] ml-1">
-                              ({h.total_gain_loss_pct > 0 ? "+" : ""}
-                              {h.total_gain_loss_pct}%)
+              {groupHoldingsByAccount
+                ? groupedHoldings.map((grp) => {
+                    const isCollapsed = Boolean(collapsedGroups[grp.key]);
+                    const grpGainPos = grp.totalGainLoss >= 0;
+                    const grpGainPct =
+                      grp.hasCostBasis && grp.totalCostBasis > 0
+                        ? Math.round((grp.totalGainLoss / grp.totalCostBasis) * 10000) / 100
+                        : null;
+                    return (
+                      <React.Fragment key={grp.key}>
+                        <tr
+                          onClick={() =>
+                            setCollapsedGroups((prev) => ({ ...prev, [grp.key]: !prev[grp.key] }))
+                          }
+                          className="cursor-pointer font-semibold"
+                          style={{ backgroundColor: "var(--vf-surface-subtle)" }}
+                        >
+                          <td colSpan={4} className="py-2.5">
+                            <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm">
+                              {isCollapsed ? (
+                                <ChevronRight className="w-4 h-4 shrink-0" />
+                              ) : (
+                                <ChevronDown className="w-4 h-4 shrink-0" />
+                              )}
+                              <span>{grp.accountName}</span>
+                              <span
+                                className="text-[11px] font-normal ml-1"
+                                style={{ color: "var(--vf-ink-muted)" }}
+                              >
+                                ({grp.items.length} holding{grp.items.length === 1 ? "" : "s"})
+                              </span>
                             </span>
+                          </td>
+                          <td className="text-right tabular-nums text-xs" style={{ color: "var(--vf-ink-muted)" }}>
+                            {grp.hasCostBasis ? formatMoney(grp.totalCostBasis, displayCurrency) : "—"}
+                          </td>
+                          <td className="text-right tabular-nums">
+                            {formatMoney(grp.totalValue, displayCurrency)}
+                          </td>
+                          <td
+                            className="text-right tabular-nums whitespace-nowrap text-xs"
+                            style={{
+                              color: !grp.hasGainLoss
+                                ? "var(--vf-ink-muted)"
+                                : grpGainPos
+                                ? "var(--vf-positive)"
+                                : "var(--vf-negative)",
+                            }}
+                          >
+                            {grp.hasGainLoss ? (
+                              <>
+                                {formatMoney(grp.totalGainLoss, displayCurrency, { signed: true })}
+                                {grpGainPct !== null && (
+                                  <span className="text-[11px] ml-1">
+                                    ({grpGainPct > 0 ? "+" : ""}
+                                    {grpGainPct}%)
+                                  </span>
+                                )}
+                              </>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                          <td className="text-right tabular-nums text-xs" style={{ color: "var(--vf-ink-muted)" }}>
+                            {Math.round(grp.totalWeight * 10) / 10}%
+                          </td>
+                        </tr>
+                        {!isCollapsed &&
+                          grp.items.map((h: any) => {
+                            const gainPos = (h.total_gain_loss ?? 0) >= 0;
+                            return (
+                              <tr key={h.id}>
+                                <td className="font-semibold whitespace-nowrap pl-7">{h.symbol}</td>
+                                <td className="max-w-[200px] truncate" style={{ color: "var(--vf-ink-secondary)" }}>
+                                  {h.description}
+                                </td>
+                                <td className="text-right tabular-nums">
+                                  {h.quantity !== null
+                                    ? Number(h.quantity).toLocaleString(undefined, { maximumFractionDigits: 3 })
+                                    : "—"}
+                                </td>
+                                <td className="text-right tabular-nums">
+                                  {h.last_price !== null ? formatMoney(h.last_price, h.currency) : "—"}
+                                </td>
+                                <td className="text-right tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>
+                                  {h.cost_basis !== null ? formatMoney(h.cost_basis, displayCurrency) : "—"}
+                                </td>
+                                <td className="text-right tabular-nums font-semibold">
+                                  {formatMoney(h.current_value, displayCurrency)}
+                                </td>
+                                <td
+                                  className="text-right tabular-nums whitespace-nowrap"
+                                  style={{
+                                    color:
+                                      h.total_gain_loss === null
+                                        ? "var(--vf-ink-muted)"
+                                        : gainPos
+                                        ? "var(--vf-positive)"
+                                        : "var(--vf-negative)",
+                                  }}
+                                >
+                                  {h.total_gain_loss !== null ? (
+                                    <>
+                                      {formatMoney(h.total_gain_loss, displayCurrency, { signed: true })}
+                                      {h.total_gain_loss_pct !== null && (
+                                        <span className="text-[11px] ml-1">
+                                          ({h.total_gain_loss_pct > 0 ? "+" : ""}
+                                          {h.total_gain_loss_pct}%)
+                                        </span>
+                                      )}
+                                    </>
+                                  ) : (
+                                    "—"
+                                  )}
+                                </td>
+                                <td className="text-right tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>
+                                  {h.weight_pct}%
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </React.Fragment>
+                    );
+                  })
+                : holdingsSort.sorted.map((h: any) => {
+                    const gainPos = (h.total_gain_loss ?? 0) >= 0;
+                    return (
+                      <tr key={h.id}>
+                        <td className="font-semibold whitespace-nowrap">{h.symbol}</td>
+                        <td className="max-w-[200px] truncate" style={{ color: "var(--vf-ink-secondary)" }}>
+                          {h.description}
+                        </td>
+                        <td className="text-xs whitespace-nowrap" style={{ color: "var(--vf-ink-muted)" }}>
+                          {h.account_name}
+                        </td>
+                        <td className="text-right tabular-nums">
+                          {h.quantity !== null
+                            ? Number(h.quantity).toLocaleString(undefined, { maximumFractionDigits: 3 })
+                            : "—"}
+                        </td>
+                        <td className="text-right tabular-nums">
+                          {h.last_price !== null ? formatMoney(h.last_price, h.currency) : "—"}
+                        </td>
+                        <td className="text-right tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>
+                          {h.cost_basis !== null ? formatMoney(h.cost_basis, displayCurrency) : "—"}
+                        </td>
+                        <td className="text-right tabular-nums font-semibold">
+                          {formatMoney(h.current_value, displayCurrency)}
+                        </td>
+                        <td
+                          className="text-right tabular-nums whitespace-nowrap"
+                          style={{
+                            color:
+                              h.total_gain_loss === null
+                                ? "var(--vf-ink-muted)"
+                                : gainPos
+                                ? "var(--vf-positive)"
+                                : "var(--vf-negative)",
+                          }}
+                        >
+                          {h.total_gain_loss !== null ? (
+                            <>
+                              {formatMoney(h.total_gain_loss, displayCurrency, { signed: true })}
+                              {h.total_gain_loss_pct !== null && (
+                                <span className="text-[11px] ml-1">
+                                  ({h.total_gain_loss_pct > 0 ? "+" : ""}
+                                  {h.total_gain_loss_pct}%)
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            "—"
                           )}
-                        </>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td className="text-right tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>
-                      {h.weight_pct}%
-                    </td>
-                  </tr>
-                );
-              })}
-              {data.holdings.length === 0 && (
+                        </td>
+                        <td className="text-right tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>
+                          {h.weight_pct}%
+                        </td>
+                      </tr>
+                    );
+                  })}
+              {filteredHoldings.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="text-center py-8 text-xs" style={{ color: "var(--vf-ink-muted)" }}>
-                    No individual holdings yet. Drop a Fidelity <strong>Positions CSV</strong> into <code>./imports</code> and click <strong>Refresh</strong>.
+                  <td colSpan={groupHoldingsByAccount ? 8 : 9} className="text-center py-8 text-xs" style={{ color: "var(--vf-ink-muted)" }}>
+                    {rawHoldings.length === 0 ? (
+                      <>
+                        No individual holdings yet. Drop a Fidelity <strong>Positions CSV</strong> or consolidated PDF into <code>./imports</code> and click <strong>Refresh</strong>.
+                      </>
+                    ) : (
+                      "No holdings match your current filter."
+                    )}
                   </td>
                 </tr>
               )}
@@ -719,20 +1040,52 @@ export function InvestmentsView({
 
       {/* Recent Investment Activity */}
       <div className="vf-card p-6">
-        <h2 className="text-base font-semibold tracking-tight mb-4">Recent Contributions &amp; Dividends</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <h2 className="text-base font-semibold tracking-tight">Recent Contributions &amp; Dividends</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search
+                className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                style={{ color: "var(--vf-ink-muted)" }}
+              />
+              <input
+                type="text"
+                className="vf-input text-xs py-1.5 w-44"
+                style={{ paddingLeft: "2rem" }}
+                placeholder="Search activity..."
+                value={activitySearch}
+                onChange={(e) => setActivitySearch(e.target.value)}
+              />
+            </div>
+            {activityCategoryOptions.length > 0 && (
+              <select
+                className="vf-input text-xs py-1.5"
+                value={activityCatFilter}
+                onChange={(e) => setActivityCatFilter(e.target.value)}
+              >
+                <option value="">All Categories</option>
+                {activityCategoryOptions.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        </div>
         <div className="overflow-x-auto">
           <table className="vf-table w-full text-xs sm:text-sm">
             <thead>
               <tr>
-                <th>Date</th>
-                <th>Account</th>
-                <th>Description</th>
-                <th>Category</th>
-                <th className="text-right">Amount</th>
+                <SortableTh label="Date" sortKey="posted_date" sort={activitySort.sort} onToggle={activitySort.toggleSort} />
+                <SortableTh label="Account" sortKey="account_name" sort={activitySort.sort} onToggle={activitySort.toggleSort} />
+                <SortableTh label="Description" sortKey="merchant_name" sort={activitySort.sort} onToggle={activitySort.toggleSort} />
+                <SortableTh label="Category" sortKey="category_name" sort={activitySort.sort} onToggle={activitySort.toggleSort} />
+                <SortableTh label="Amount" sortKey="display_amount" sort={activitySort.sort} onToggle={activitySort.toggleSort} align="right" />
               </tr>
             </thead>
             <tbody>
-              {data.recent_activity.map((t: any) => (
+              {activitySort.sorted.map((t: any) => (
                 <tr key={t.id}>
                   <td className="tabular-nums whitespace-nowrap">{formatShortDate(t.posted_date)}</td>
                   <td className="text-xs whitespace-nowrap" style={{ color: "var(--vf-ink-muted)" }}>
@@ -750,10 +1103,12 @@ export function InvestmentsView({
                   </td>
                 </tr>
               ))}
-              {data.recent_activity.length === 0 && (
+              {filteredActivity.length === 0 && (
                 <tr>
                   <td colSpan={5} className="text-center py-6 text-xs" style={{ color: "var(--vf-ink-muted)" }}>
-                    No investment activity recorded in this time window.
+                    {rawActivity.length === 0
+                      ? "No investment activity recorded in this time window."
+                      : "No activity matches your current filter."}
                   </td>
                 </tr>
               )}

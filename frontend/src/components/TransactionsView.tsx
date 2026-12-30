@@ -5,6 +5,7 @@ import { ArrowLeftRight, Check, CheckCheck, Plus, Search, Sparkles, Split, Trash
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatCategoryLabel, formatMoney, formatShortDate } from "@/lib/format";
 import { DateRangeControl, DateRangeValue, presetToDates } from "@/components/DateRangeControl";
+import { SortableTh, useTableSort } from "@/components/SortableTh";
 
 const TX_RANGE_PRESETS = [
   { label: "ALL", months: 0 },
@@ -105,6 +106,18 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
     });
     setData(res);
   }
+
+  const txSort = useTableSort(
+    (data?.items || []) as any[],
+    {
+      posted_date: (t: any) => t.posted_date || "",
+      merchant_name: (t: any) => t.merchant_name || "",
+      account_name: (t: any) => t.account_name || "",
+      category_name: (t: any) => t.category_name || "",
+      amount: (t: any) => Number(t.display_amount ?? t.amount ?? 0),
+    },
+    { key: "posted_date", dir: "desc" }
+  );
 
   useEffect(() => {
     loadMeta();
@@ -509,16 +522,16 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                   }
                 />
               </th>
-              <th>Date</th>
-              <th>Merchant</th>
-              <th>Account</th>
-              <th>Category</th>
-              <th className="text-right">Amount</th>
+              <SortableTh label="Date" sortKey="posted_date" sort={txSort.sort} onToggle={txSort.toggleSort} />
+              <SortableTh label="Merchant" sortKey="merchant_name" sort={txSort.sort} onToggle={txSort.toggleSort} />
+              <SortableTh label="Account" sortKey="account_name" sort={txSort.sort} onToggle={txSort.toggleSort} />
+              <SortableTh label="Category" sortKey="category_name" sort={txSort.sort} onToggle={txSort.toggleSort} />
+              <SortableTh label="Amount" sortKey="amount" sort={txSort.sort} onToggle={txSort.toggleSort} align="right" />
               <th className="text-right">Actions</th>
             </tr>
           </thead>
           <tbody>
-            {data?.items?.map((tx: any) => (
+            {txSort.sorted.map((tx: any) => (
               <tr key={tx.id}>
                 <td>
                   <input

@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { AlertTriangle, Pause, Play, RefreshCw, X } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Pause, Play, RefreshCw, Search, X } from "lucide-react";
 import { api, DisplayCurrency } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
 import { InfoTooltip } from "@/components/InfoTooltip";
+import { SortableTh, useTableSort } from "@/components/SortableTh";
 
 interface RecurringViewProps {
   displayCurrency: DisplayCurrency;
@@ -15,6 +16,9 @@ export function RecurringView({ displayCurrency }: RecurringViewProps) {
   const [scanning, setScanning] = useState(false);
   const [scanNote, setScanNote] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [cadenceFilter, setCadenceFilter] = useState("");
 
   async function load() {
     const res = await api.listRecurring(displayCurrency);
@@ -48,6 +52,32 @@ export function RecurringView({ displayCurrency }: RecurringViewProps) {
     await api.updateRecurring(id, { status }, displayCurrency);
     load();
   }
+
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return items.filter((r) => {
+      if (statusFilter && r.status !== statusFilter) return false;
+      if (cadenceFilter && r.cadence !== cadenceFilter) return false;
+      if (q) {
+        const hay = `${r.merchant_name || ""} ${r.account_name || ""} ${r.category_name || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [items, search, statusFilter, cadenceFilter]);
+
+  const recSort = useTableSort(
+    filteredItems,
+    {
+      merchant_name: (r: any) => r.merchant_name || "",
+      account_name: (r: any) => `${r.account_name || ""} ${r.category_name || ""}`,
+      cadence: (r: any) => r.cadence || "",
+      next_expected_date: (r: any) => r.next_expected_date || "",
+      status: (r: any) => r.status || "",
+      display_amount: (r: any) => Number(r.display_amount ?? r.expected_amount ?? 0),
+    },
+    { key: "next_expected_date", dir: "asc" }
+  );
 
   const priceHikes = items.filter((i) => i.status === "price_changed" && i.price_delta);
   const activeItems = items.filter((i) => i.status !== "paused");
@@ -144,20 +174,63 @@ export function RecurringView({ displayCurrency }: RecurringViewProps) {
 
       {/* Recurring Bills Table */}
       <div className="vf-card overflow-x-auto">
+        <div className="px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-2" style={{ borderColor: "var(--vf-border)" }}>
+          <div className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
+            {filteredItems.length} of {items.length} recurring series · Click any column header to sort.
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search
+                className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                style={{ color: "var(--vf-ink-muted)" }}
+              />
+              <input
+                type="text"
+                className="vf-input text-xs py-1.5 w-44"
+                style={{ paddingLeft: "2rem" }}
+                placeholder="Search merchant..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <select
+              className="vf-input text-xs py-1.5"
+              value={cadenceFilter}
+              onChange={(e) => setCadenceFilter(e.target.value)}
+            >
+              <option value="">All Cadences</option>
+              <option value="weekly">Weekly</option>
+              <option value="biweekly">Biweekly</option>
+              <option value="monthly">Monthly</option>
+              <option value="quarterly">Quarterly</option>
+              <option value="annual">Annual</option>
+            </select>
+            <select
+              className="vf-input text-xs py-1.5"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+            >
+              <option value="">All Statuses</option>
+              <option value="active">Active</option>
+              <option value="price_changed">Price Changed</option>
+              <option value="paused">Paused</option>
+            </select>
+          </div>
+        </div>
         <table className="vf-table w-full">
           <thead>
             <tr>
-              <th>Merchant</th>
-              <th>Account &amp; Category</th>
-              <th>Cadence</th>
-              <th>Next Expected</th>
-              <th>Status</th>
-              <th className="text-right">Expected Amount</th>
+              <SortableTh label="Merchant" sortKey="merchant_name" sort={recSort.sort} onToggle={recSort.toggleSort} />
+              <SortableTh label="Account & Category" sortKey="account_name" sort={recSort.sort} onToggle={recSort.toggleSort} />
+              <SortableTh label="Cadence" sortKey="cadence" sort={recSort.sort} onToggle={recSort.toggleSort} />
+              <SortableTh label="Next Expected" sortKey="next_expected_date" sort={recSort.sort} onToggle={recSort.toggleSort} />
+              <SortableTh label="Status" sortKey="status" sort={recSort.sort} onToggle={recSort.toggleSort} />
+              <SortableTh label="Expected Amount" sortKey="display_amount" sort={recSort.sort} onToggle={recSort.toggleSort} align="right" />
               <th className="text-right">Actions</th>
             </tr>
           </thead>
           <tbody>
-            {items.map((r) => (
+            {recSort.sorted.map((r) => (
               <tr key={r.id}>
                 <td>
                   <div className="font-medium">{r.merchant_name}</div>
@@ -218,10 +291,12 @@ export function RecurringView({ displayCurrency }: RecurringViewProps) {
                 </td>
               </tr>
             ))}
-            {items.length === 0 && (
+            {filteredItems.length === 0 && (
               <tr>
                 <td colSpan={7} className="text-center py-10 text-sm" style={{ color: "var(--vf-ink-muted)" }}>
-                  No recurring series detected yet. Import 2+ months of statements and click Re-scan.
+                  {items.length === 0
+                    ? "No recurring series detected yet. Import 2+ months of statements and click Re-scan."
+                    : "No recurring bills match your current filter."}
                 </td>
               </tr>
             )}

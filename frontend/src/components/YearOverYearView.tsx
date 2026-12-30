@@ -17,6 +17,7 @@ import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney } from "@/lib/format";
 import { InfoTooltip } from "@/components/InfoTooltip";
 import { DateRangeControl, DateRangeValue, presetToDates } from "@/components/DateRangeControl";
+import { SortableTh, useTableSort } from "@/components/SortableTh";
 
 const YOY_PRESETS = [
   { label: "ALL", months: 0 },
@@ -74,11 +75,27 @@ export function YearOverYearView({ displayCurrency, regionFilter }: YearOverYear
     dateRange.endDate,
   ]);
 
+  const rawYears: any[] = data?.years || [];
+  const yearSort = useTableSort(
+    rawYears,
+    {
+      year: (y: any) => Number(y.year ?? 0),
+      opening_balance: (y: any) => Number(y.opening_balance ?? 0),
+      earnings: (y: any) => Number(y.earnings ?? 0),
+      expenses: (y: any) => Number(y.expenses ?? 0),
+      investments: (y: any) => Number(y.investments ?? 0),
+      cash_left: (y: any) => Number(y.cash_left ?? 0),
+      closing_balance: (y: any) => Number(y.closing_balance ?? 0),
+      savings_rate_pct: (y: any) => (y.savings_rate_pct !== null && y.savings_rate_pct !== undefined ? Number(y.savings_rate_pct) : null),
+    },
+    { key: "year", dir: "desc" }
+  );
+
   if (!data) {
     return <div className="vf-card p-6 h-64 animate-pulse" />;
   }
 
-  const years: any[] = data.years || [];
+  const years: any[] = rawYears;
   const totals = data.totals || {};
   const insights: any[] = data.insights || [];
 
@@ -342,18 +359,18 @@ export function YearOverYearView({ displayCurrency, regionFilter }: YearOverYear
         <table className="vf-table w-full">
           <thead>
             <tr>
-              <th>Year</th>
-              <th className="text-right">Opening Balance</th>
-              <th className="text-right">Earnings</th>
-              <th className="text-right">Expenses</th>
-              <th className="text-right">Investments</th>
-              <th className="text-right">Cash Left</th>
-              <th className="text-right">Closing Balance</th>
-              <th className="text-right">Savings Rate</th>
+              <SortableTh label="Year" sortKey="year" sort={yearSort.sort} onToggle={yearSort.toggleSort} />
+              <SortableTh label="Opening Balance" sortKey="opening_balance" sort={yearSort.sort} onToggle={yearSort.toggleSort} align="right" />
+              <SortableTh label="Earnings" sortKey="earnings" sort={yearSort.sort} onToggle={yearSort.toggleSort} align="right" />
+              <SortableTh label="Expenses" sortKey="expenses" sort={yearSort.sort} onToggle={yearSort.toggleSort} align="right" />
+              <SortableTh label="Investments" sortKey="investments" sort={yearSort.sort} onToggle={yearSort.toggleSort} align="right" />
+              <SortableTh label="Cash Left" sortKey="cash_left" sort={yearSort.sort} onToggle={yearSort.toggleSort} align="right" />
+              <SortableTh label="Closing Balance" sortKey="closing_balance" sort={yearSort.sort} onToggle={yearSort.toggleSort} align="right" />
+              <SortableTh label="Savings Rate" sortKey="savings_rate_pct" sort={yearSort.sort} onToggle={yearSort.toggleSort} align="right" />
             </tr>
           </thead>
           <tbody>
-            {years.map((y) => (
+            {yearSort.sorted.map((y) => (
               <tr key={y.year}>
                 <td className="font-semibold whitespace-nowrap">
                   {y.year}
