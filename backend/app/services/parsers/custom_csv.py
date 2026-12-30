@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.services.parsers.base import (
@@ -78,6 +79,32 @@ _BALANCE_ALIASES = (
     "available balance",
     "bal",
 )
+_ACCOUNT_ALIASES = (
+    "account number",
+    "account #",
+    "account no.",
+    "account no",
+    "acct number",
+    "acct #",
+    "card no.",
+    "card number",
+    "account",
+    "acct",
+)
+
+
+def _mask_from_value(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    digits = re.sub(r"\D", "", str(raw))
+    return digits[-4:] if len(digits) >= 4 else None
+
+
+def _mask_from_filename(filename: str) -> str | None:
+    m = re.search(r"(?<!\d)(\d{4})(?!\d)", filename or "")
+    if m and not m.group(1).startswith("20"):
+        return m.group(1)
+    return None
 
 
 def _find_header_match(headers: list[str], aliases: tuple[str, ...]) -> str | None:
@@ -126,6 +153,9 @@ def auto_detect_tabular_mapping(headers: list[str]) -> dict[str, Any] | None:
     if amt_col in (debit_col, credit_col):
         amt_col = None
     bal_col = _find_header_match(headers, _BALANCE_ALIASES)
+    acct_col = _find_header_match(headers, _ACCOUNT_ALIASES)
+    if acct_col in (date_col, desc_col, amt_col, debit_col, credit_col, bal_col):
+        acct_col = None
 
     if not date_col or not desc_col or not (amt_col or debit_col or credit_col):
         return None
@@ -138,6 +168,7 @@ def auto_detect_tabular_mapping(headers: list[str]) -> dict[str, Any] | None:
         "debit_col": debit_col,
         "credit_col": credit_col,
         "balance_col": bal_col,
+        "account_col": acct_col,
         "currency": currency,
         "dayfirst": currency in {"INR", "EUR", "GBP", "AUD", "AED", "SGD"},
     }
@@ -161,6 +192,7 @@ def match_saved_template(
         debit_col = (mapping.get("debit_col") or "").strip()
         credit_col = (mapping.get("credit_col") or "").strip()
         bal_col = (mapping.get("balance_col") or "").strip()
+        acct_col = (mapping.get("account_col") or "").strip()
 
         if not date_col or not desc_col:
             continue
@@ -186,6 +218,9 @@ def match_saved_template(
         resolved["debit_col"] = matched_debit
         resolved["credit_col"] = matched_credit
         resolved["balance_col"] = hdr_lower.get(bal_col.lower()) if bal_col else None
+        resolved["account_col"] = (
+            hdr_lower.get(acct_col.lower()) if acct_col else _find_header_match(headers, _ACCOUNT_ALIASES)
+        )
         if not resolved.get("institution_name"):
             resolved["institution_name"] = tpl.name
 
@@ -223,6 +258,7 @@ def parse_with_custom_mapping(
       - debit_col: str | None
       - credit_col: str | None
       - balance_col: str | None
+      - account_col: str | None (optional account/card number column to keep multiple accounts separate)
       - invert_sign: bool (True for credit card exports where purchases are positive)
       - dayfirst: bool (True for DD/MM/YYYY formats)
       - currency: str (any 3-letter currency code, e.g. USD, INR, EUR, GBP)
@@ -242,6 +278,9 @@ def parse_with_custom_mapping(
     debit_col = _resolve_col(mapping.get("debit_col"))
     credit_col = _resolve_col(mapping.get("credit_col"))
     balance_col = _resolve_col(mapping.get("balance_col"))
+    account_col = _resolve_col(mapping.get("account_col")) or _find_header_match(headers, _ACCOUNT_ALIASES)
+    if account_col in (date_col, desc_col, amount_col, debit_col, credit_col, balance_col):
+        account_col = None
     invert_sign = bool(mapping.get("invert_sign", False))
     dayfirst = bool(mapping.get("dayfirst", False))
     currency = (mapping.get("currency") or "USD").strip().upper()[:3]
@@ -259,6 +298,8 @@ def parse_with_custom_mapping(
 
     latest_date = None
     latest_balance = None
+    distinct_masks: set[str] = set()
+    file_mask = _mask_from_filename(filename)
 
     for row in rows:
         dt = parse_date_flexible(row.get(date_col, ""), dayfirst=dayfirst)
@@ -282,6 +323,10 @@ def parse_with_custom_mapping(
         if amt is None:
             continue
 
+        row_mask = _mask_from_value(row.get(account_col, "")) if account_col else None
+        if row_mask:
+            distinct_masks.add(row_mask)
+
         bal = parse_decimal(row.get(balance_col, "")) if balance_col else None
         if bal is not None and (latest_date is None or dt >= latest_date):
             latest_date = dt
@@ -295,8 +340,14 @@ def parse_with_custom_mapping(
                 merchant_name=clean_merchant_name(raw_desc),
                 currency=currency,
                 running_balance=bal,
+                account_mask=row_mask or file_mask,
             )
         )
+
+    if len(distinct_masks) == 1:
+        stmt.account_mask = next(iter(distinct_masks))
+    elif not distinct_masks and file_mask:
+        stmt.account_mask = file_mask
 
     if latest_balance is not None:
         stmt.ending_balance = latest_balance

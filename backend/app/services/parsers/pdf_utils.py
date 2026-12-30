@@ -23,9 +23,10 @@ _PERIOD_END_PATTERNS = [
 ]
 
 _MASK_PATTERNS = [
-    r"(?i)(?:account|card|loan)\s*(?:number|no\.?|ending(?:\s+in)?|#)[:\s]*[X*\-\s]*(\d{4,})",
-    r"(?i)ending\s+in[:\s]*(\d{4,5})\b",
-    r"(?i)(?:x{4,}|\*{4,})[\s\-]*(\d{4})\b",
+    r"(?i)(?:account|acct\.?|card|loan)\s*(?:number|no\.?|ending(?:\s+in)?|#)[:\s\-]*[X*•●\-\s]*(\d{4,})",
+    r"(?i)(?:online\s+savings|savings|checking|deposit|brokerage)\s+(?:account|acct\.?)\s*(?:#|no\.?|number|ending(?:\s+in)?)?[:\s\-]*[X*•●\-\s]*(\d{4,})",
+    r"(?i)ending(?:\s+in)?[:\s]*[X*•●\-\s]*(\d{4,5})\b",
+    r"(?i)(?:x{4,}|\*{4,}|•{2,}|●{2,})[\s\-]*(\d{4})\b",
 ]
 
 _SKIP_DESC_SUBSTRINGS = (

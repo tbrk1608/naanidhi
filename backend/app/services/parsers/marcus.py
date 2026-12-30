@@ -16,6 +16,14 @@ from app.services.parsers.base import (
     parse_decimal,
     read_csv_rows,
 )
+from app.services.parsers.pdf_utils import extract_account_mask
+
+
+def _mask_from_value(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    digits = re.sub(r"\D", "", str(raw))
+    return digits[-4:] if len(digits) >= 4 else None
 
 
 class MarcusParser(BaseStatementParser):
@@ -44,7 +52,7 @@ class MarcusParser(BaseStatementParser):
                 return 0.0
         return 0.0
 
-    def _parse_pdf(self, content: bytes) -> ParsedStatement:
+    def _parse_pdf(self, filename: str, content: bytes) -> ParsedStatement:
         stmt = ParsedStatement(
             parser_name="marcus_pdf",
             institution_preset=self.institution_preset,
@@ -57,6 +65,8 @@ class MarcusParser(BaseStatementParser):
             for page in pdf.pages:
                 full_text.append(page.extract_text() or "")
         text = "\n".join(full_text)
+
+        stmt.account_mask = extract_account_mask(text, filename)
 
         # Look for Ending Balance
         bal_match = re.search(r"(?i)ending\s+balance[:\s]+\$?([\d,]+\.\d{2})", text)
@@ -102,6 +112,7 @@ class MarcusParser(BaseStatementParser):
                     merchant_name=clean_merchant_name(desc),
                     currency="USD",
                     running_balance=bal,
+                    account_mask=stmt.account_mask,
                 )
             )
         if stmt.ending_balance is not None and latest_date:
@@ -110,7 +121,7 @@ class MarcusParser(BaseStatementParser):
 
     def parse(self, filename: str, content: bytes) -> ParsedStatement:
         if filename.lower().endswith(".pdf"):
-            return self._parse_pdf(content)
+            return self._parse_pdf(filename, content)
 
         headers, rows = read_csv_rows(content)
         hdr_lower = {h.lower(): h for h in headers}
@@ -120,11 +131,18 @@ class MarcusParser(BaseStatementParser):
             institution_name=self.institution_name,
             currency="USD",
             account_type_hint="savings",
+            account_mask=extract_account_mask("", filename),
         )
         date_col = hdr_lower.get("transaction date") or hdr_lower.get("date")
         desc_col = hdr_lower.get("description") or hdr_lower.get("type")
         amt_col = hdr_lower.get("amount")
         bal_col = hdr_lower.get("balance") or hdr_lower.get("running balance")
+        acct_col = (
+            hdr_lower.get("account number")
+            or hdr_lower.get("account #")
+            or hdr_lower.get("account no")
+            or hdr_lower.get("account")
+        )
 
         latest_date = None
         latest_bal = None
@@ -134,6 +152,9 @@ class MarcusParser(BaseStatementParser):
             raw_desc = (row.get(desc_col or "") or "Marcus Savings Activity").strip()
             if not dt or amt is None:
                 continue
+            row_mask = _mask_from_value(row.get(acct_col)) if acct_col else None
+            if row_mask and not stmt.account_mask:
+                stmt.account_mask = row_mask
             bal = parse_decimal(row.get(bal_col)) if bal_col else None
             if is_balance_summary_description(raw_desc):
                 if is_ending_balance_description(raw_desc) and (latest_date is None or dt >= latest_date):
@@ -153,6 +174,7 @@ class MarcusParser(BaseStatementParser):
                     merchant_name=clean_merchant_name(raw_desc),
                     currency="USD",
                     running_balance=bal,
+                    account_mask=row_mask or stmt.account_mask,
                 )
             )
         if latest_bal is not None:
