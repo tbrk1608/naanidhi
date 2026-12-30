@@ -967,7 +967,7 @@ export function ImportView({
           <p className="text-xs mb-4" style={{ color: "var(--vf-ink-muted)" }}>
             Drop bank exports into <code>./imports</code> on your laptop (mounted to <code>{watched.imports_dir}</code>) for one-click ingestion.
           </p>
-          <div className="space-y-2">
+          <div className="space-y-2 max-h-[32rem] overflow-y-auto pr-1">
             {watched.files.map((f: any) => (
               <div key={f.filename} className="flex items-center justify-between text-xs py-2 border-b" style={{ borderColor: "var(--vf-border)" }}>
                 <div className="min-w-0 pr-2">
@@ -1038,7 +1038,7 @@ export function ImportView({
 
         <div className="vf-card p-6">
           <h3 className="text-base font-semibold mb-3">Import Batch History</h3>
-          <div className="space-y-2.5 max-h-72 overflow-y-auto">
+          <div className="space-y-2.5 max-h-[32rem] overflow-y-auto pr-1">
             {batches.map((b) => (
               <div key={b.id} className="flex items-center justify-between gap-2 text-xs py-2 border-b" style={{ borderColor: "var(--vf-border)" }}>
                 <div className="min-w-0">
