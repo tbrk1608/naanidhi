@@ -284,7 +284,7 @@ class RuleOut(ORMBase):
 # --- Budgets ---
 class BudgetUpsert(BaseModel):
     category_id: uuid.UUID
-    month: str = Field(pattern=r"^\d{4}-\d{2}$")
+    month: str = Field(pattern=r"^\d{4}(-\d{2})?$")
     limit_amount: Decimal = Field(ge=0)
     currency: str = "USD"
     rollover_enabled: bool = False
@@ -400,6 +400,8 @@ class LearnMerchantRequest(BaseModel):
 
 class AiCategorizeRequest(BaseModel):
     limit: int = Field(default=25, ge=1, le=50)
+    page: int = Field(default=1, ge=1)
+    page_size: int | None = Field(default=None, ge=1, le=50)
     use_llm: bool = True
 
 

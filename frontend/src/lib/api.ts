@@ -162,11 +162,14 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
-  recordSnapshot: (id: string, snapshot_date: string, balance: string) =>
+  recordSnapshot: (id: string, snapshot_date: string, balance: string, source = "manual") =>
     request<any>(`/api/accounts/${id}/snapshots`, {
       method: "POST",
-      body: JSON.stringify({ snapshot_date, balance, source: "manual" }),
+      body: JSON.stringify({ snapshot_date, balance, source }),
     }),
+  listSnapshots: (id: string) => request<any[]>(`/api/accounts/${id}/snapshots`),
+  deleteSnapshot: (id: string, snapshotId: string) =>
+    request<any>(`/api/accounts/${id}/snapshots/${snapshotId}`, { method: "DELETE" }),
   mergeAccount: (sourceId: string, targetAccountId: string) =>
     request<any>(`/api/accounts/${sourceId}/merge`, {
       method: "POST",
@@ -227,6 +230,15 @@ export const api = {
   getBudgets: (month: string, displayCurrency: DisplayCurrency, currencyFilter: RegionFilter) =>
     request<any>(
       `/api/budgets?month=${month}&display_currency=${displayCurrency}&currency_filter=${currencyFilter}`
+    ),
+  getAnnualBudgets: (
+    year: number,
+    month: string,
+    displayCurrency: DisplayCurrency,
+    currencyFilter: RegionFilter
+  ) =>
+    request<any>(
+      `/api/budgets/annual?year=${year}&month=${encodeURIComponent(month)}&display_currency=${displayCurrency}&currency_filter=${currencyFilter}`
     ),
   upsertBudget: (body: any, displayCurrency: DisplayCurrency) =>
     request<any>(`/api/budgets?display_currency=${displayCurrency}`, {
@@ -322,10 +334,10 @@ export const api = {
   aiAnomalies: (displayCurrency: DisplayCurrency) =>
     request<any>(`/api/ai/anomalies?display_currency=${displayCurrency}`),
   aiCategorySuggestions: () => request<any[]>("/api/ai/category-suggestions"),
-  aiCategorizeSuggestions: (limit = 25, useLlm = true) =>
+  aiCategorizeSuggestions: (limit = 20, useLlm = true, page = 1) =>
     request<any>("/api/ai/categorize-suggestions", {
       method: "POST",
-      body: JSON.stringify({ limit, use_llm: useLlm }),
+      body: JSON.stringify({ limit, page_size: limit, page, use_llm: useLlm }),
     }),
   aiCategorizeApply: (
     items: Array<{

@@ -21,12 +21,13 @@ import {
   Plus,
   Search,
   Trash2,
+  TrendingDown,
   TrendingUp,
 } from "lucide-react";
 import { api, CurrencyItem, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
 import { InfoTooltip } from "@/components/InfoTooltip";
-import { DateRangeControl, DateRangeValue } from "@/components/DateRangeControl";
+import { DateRangeControl, DateRangeValue, presetToDates } from "@/components/DateRangeControl";
 import { SortableTh, useTableSort } from "@/components/SortableTh";
 
 interface InvestmentsViewProps {
@@ -96,6 +97,20 @@ export function InvestmentsView({
     effective_date: string;
   } | null>(null);
   const [confirmDeleteAsset, setConfirmDeleteAsset] = useState<{ id: string; name: string } | null>(null);
+  const [valuationAsset, setValuationAsset] = useState<{
+    id: string;
+    name: string;
+    currency: string;
+    current_balance: number;
+    initial_value: number;
+  } | null>(null);
+  const [valuationMode, setValuationMode] = useState<"depreciate_amount" | "depreciate_pct" | "set_value">("depreciate_amount");
+  const [valuationInput, setValuationInput] = useState("");
+  const [valuationDate, setValuationDate] = useState(new Date().toISOString().slice(0, 10));
+  const [valuationHistory, setValuationHistory] = useState<any[]>([]);
+  const [valuationLoading, setValuationLoading] = useState(false);
+  const [valuationSaving, setValuationSaving] = useState(false);
+  const [valuationError, setValuationError] = useState<string | null>(null);
   const [groupHoldingsByAccount, setGroupHoldingsByAccount] = useState(true);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [holdingSearch, setHoldingSearch] = useState("");
@@ -106,10 +121,19 @@ export function InvestmentsView({
   async function load() {
     setLoading(true);
     try {
+      const ytdBounds = dateRange.label === "YTD" ? presetToDates("YTD", dateRange.months) : null;
+      const startDate =
+        dateRange.label === "Custom"
+          ? dateRange.startDate || undefined
+          : ytdBounds?.startDate || undefined;
+      const endDate =
+        dateRange.label === "Custom"
+          ? dateRange.endDate || undefined
+          : ytdBounds?.endDate || undefined;
       const [res, insts] = await Promise.all([
         api.getInvestments(displayCurrency, regionFilter, dateRange.months, selectedAccountId || undefined, {
-          startDate: dateRange.label === "Custom" ? dateRange.startDate || undefined : undefined,
-          endDate: dateRange.label === "Custom" ? dateRange.endDate || undefined : undefined,
+          startDate,
+          endDate,
         }),
         api.listInstitutions(),
       ]);
@@ -218,6 +242,98 @@ export function InvestmentsView({
     }
   }
 
+  async function openValuationModal(asset: any) {
+    setValuationAsset({
+      id: asset.id,
+      name: asset.name,
+      currency: asset.currency,
+      current_balance: Number(asset.current_balance ?? 0),
+      initial_value: Number(asset.initial_value ?? asset.current_balance ?? 0),
+    });
+    setValuationMode("depreciate_amount");
+    setValuationInput("");
+    setValuationDate(new Date().toISOString().slice(0, 10));
+    setValuationError(null);
+    setValuationLoading(true);
+    try {
+      const snaps = await api.listSnapshots(asset.id);
+      setValuationHistory(snaps);
+    } catch (err) {
+      setValuationHistory([]);
+      setValuationError(err instanceof Error ? err.message : "Unable to load valuation history.");
+    } finally {
+      setValuationLoading(false);
+    }
+  }
+
+  function computePreviewNewValue(): number | null {
+    if (!valuationAsset) return null;
+    const raw = parseFloat(valuationInput);
+    if (Number.isNaN(raw) || raw < 0) return null;
+    const curr = valuationAsset.current_balance;
+    if (valuationMode === "depreciate_amount") {
+      return Math.max(0, Math.round((curr - raw) * 100) / 100);
+    }
+    if (valuationMode === "depreciate_pct") {
+      return Math.max(0, Math.round(curr * (1 - raw / 100) * 100) / 100);
+    }
+    return Math.max(0, Math.round(raw * 100) / 100);
+  }
+
+  async function handleSaveValuation(e: React.FormEvent) {
+    e.preventDefault();
+    if (!valuationAsset) return;
+    const nextVal = computePreviewNewValue();
+    if (nextVal === null) {
+      setValuationError("Please enter a valid non-negative number.");
+      return;
+    }
+    setValuationSaving(true);
+    setValuationError(null);
+    try {
+      const delta = nextVal - valuationAsset.current_balance;
+      const source =
+        valuationMode !== "set_value" || delta < 0
+          ? "depreciation"
+          : delta > 0
+          ? "appreciation"
+          : "manual";
+      await api.recordSnapshot(valuationAsset.id, valuationDate, nextVal.toFixed(2), source);
+      const [snaps] = await Promise.all([api.listSnapshots(valuationAsset.id), load()]);
+      setValuationHistory(snaps);
+      const latestSnap = snaps.length > 0 ? snaps[snaps.length - 1] : null;
+      setValuationAsset((prev) =>
+        prev
+          ? {
+              ...prev,
+              current_balance: latestSnap ? Number(latestSnap.balance) : nextVal,
+            }
+          : null
+      );
+      setValuationInput("");
+    } catch (err) {
+      setValuationError(err instanceof Error ? err.message : "Unable to record valuation.");
+    } finally {
+      setValuationSaving(false);
+    }
+  }
+
+  async function handleDeleteValuationSnapshot(snapshotId: string) {
+    if (!valuationAsset) return;
+    setValuationError(null);
+    try {
+      await api.deleteSnapshot(valuationAsset.id, snapshotId);
+      const [snaps] = await Promise.all([api.listSnapshots(valuationAsset.id), load()]);
+      setValuationHistory(snaps);
+      const latestSnap = snaps.length > 0 ? snaps[snaps.length - 1] : null;
+      if (latestSnap) {
+        setValuationAsset((prev) => (prev ? { ...prev, current_balance: Number(latestSnap.balance) } : null));
+      }
+    } catch (err) {
+      setValuationError(err instanceof Error ? err.message : "Unable to delete snapshot.");
+    }
+  }
+
   const rawManualAssets: any[] = data?.manual_assets || [];
   const rawHoldings: any[] = data?.holdings || [];
   const rawActivity: any[] = data?.recent_activity || [];
@@ -268,6 +384,7 @@ export function InvestmentsView({
       name: (a: any) => a.name || "",
       effective_date: (a: any) => a.effective_date || "",
       currency: (a: any) => a.currency || "",
+      change_amount: (a: any) => Number(a.change_amount ?? 0),
       value: (a: any) => Number(a.display_value ?? a.current_balance ?? 0),
     },
     { key: "value", dir: "desc" }
@@ -668,55 +785,95 @@ export function InvestmentsView({
                   <SortableTh label="Asset" sortKey="name" sort={manualSort.sort} onToggle={manualSort.toggleSort} />
                   <SortableTh label="Effective Date" sortKey="effective_date" sort={manualSort.sort} onToggle={manualSort.toggleSort} />
                   <SortableTh label="Currency" sortKey="currency" sort={manualSort.sort} onToggle={manualSort.toggleSort} />
+                  <SortableTh label="Depreciation / Gain" sortKey="change_amount" sort={manualSort.sort} onToggle={manualSort.toggleSort} align="right" />
                   <SortableTh label="Value" sortKey="value" sort={manualSort.sort} onToggle={manualSort.toggleSort} align="right" />
                   <th className="text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {manualSort.sorted.map((a: any) => (
-                  <tr key={a.id}>
-                    <td className="font-medium">{a.name}</td>
-                    <td className="text-xs tabular-nums whitespace-nowrap" style={{ color: "var(--vf-ink-muted)" }}>
-                      {a.effective_date ? formatShortDate(a.effective_date) : "—"}
-                    </td>
-                    <td className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
-                      {a.currency}
-                    </td>
-                    <td className="text-right tabular-nums font-semibold">
-                      <div>{formatMoney(a.current_balance, a.currency)}</div>
-                      {a.currency !== displayCurrency && (
-                        <div className="text-[11px] font-normal" style={{ color: "var(--vf-ink-muted)" }}>
-                          ≈ {formatMoney(a.display_value, displayCurrency)}
-                        </div>
-                      )}
-                    </td>
-                    <td className="text-right whitespace-nowrap">
-                      <button
-                        title="Edit asset"
-                        onClick={() =>
-                          setEditingAsset({
-                            id: a.id,
-                            name: a.name,
-                            currency: a.currency,
-                            value: String(a.current_balance),
-                            effective_date: a.latest_snapshot_date || a.effective_date || new Date().toISOString().slice(0, 10),
-                          })
-                        }
-                        className="vf-btn-secondary p-1.5 mr-1"
+                {manualSort.sorted.map((a: any) => {
+                  const chg = Number(a.change_amount ?? 0);
+                  const chgPct = Number(a.change_pct ?? 0);
+                  const hasHistory = Number(a.snapshot_count ?? 0) > 1 || chg !== 0;
+                  return (
+                    <tr key={a.id}>
+                      <td className="font-medium">{a.name}</td>
+                      <td className="text-xs tabular-nums whitespace-nowrap" style={{ color: "var(--vf-ink-muted)" }}>
+                        {a.effective_date ? formatShortDate(a.effective_date) : "—"}
+                      </td>
+                      <td className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
+                        {a.currency}
+                      </td>
+                      <td
+                        className="text-right tabular-nums whitespace-nowrap text-xs"
+                        style={{
+                          color: !hasHistory
+                            ? "var(--vf-ink-muted)"
+                            : chg < 0
+                            ? "var(--vf-negative)"
+                            : chg > 0
+                            ? "var(--vf-positive)"
+                            : "var(--vf-ink-muted)",
+                        }}
                       >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        title="Delete asset"
-                        onClick={() => setConfirmDeleteAsset({ id: a.id, name: a.name })}
-                        className="vf-btn-secondary p-1.5"
-                        style={{ color: "var(--vf-negative)" }}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                        {hasHistory ? (
+                          <div>
+                            <span className="font-medium">
+                              {formatMoney(chg, a.currency, { signed: true })}
+                            </span>
+                            <span className="ml-1 opacity-80">
+                              ({chgPct > 0 ? "+" : ""}
+                              {chgPct}%)
+                            </span>
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="text-right tabular-nums font-semibold">
+                        <div>{formatMoney(a.current_balance, a.currency)}</div>
+                        {a.currency !== displayCurrency && (
+                          <div className="text-[11px] font-normal" style={{ color: "var(--vf-ink-muted)" }}>
+                            ≈ {formatMoney(a.display_value, displayCurrency)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="text-right whitespace-nowrap">
+                        <button
+                          title="Record depreciation or updated valuation (does not count as spending)"
+                          onClick={() => openValuationModal(a)}
+                          className="vf-btn-secondary py-1 px-2 text-xs mr-1 inline-flex items-center gap-1"
+                        >
+                          <TrendingDown className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Depreciate</span>
+                        </button>
+                        <button
+                          title="Edit asset"
+                          onClick={() =>
+                            setEditingAsset({
+                              id: a.id,
+                              name: a.name,
+                              currency: a.currency,
+                              value: String(a.current_balance),
+                              effective_date: a.latest_snapshot_date || a.effective_date || new Date().toISOString().slice(0, 10),
+                            })
+                          }
+                          className="vf-btn-secondary p-1.5 mr-1"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          title="Delete asset"
+                          onClick={() => setConfirmDeleteAsset({ id: a.id, name: a.name })}
+                          className="vf-btn-secondary p-1.5"
+                          style={{ color: "var(--vf-negative)" }}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1319,6 +1476,304 @@ export function InvestmentsView({
           </div>
         </div>
       )}
+
+      {/* Depreciation & Valuation History Modal */}
+      {valuationAsset && (() => {
+        const previewVal = computePreviewNewValue();
+        const previewDelta =
+          previewVal !== null ? Math.round((previewVal - valuationAsset.current_balance) * 100) / 100 : null;
+        return (
+          <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+            <div className="vf-card w-full max-w-xl p-6 max-h-[90vh] overflow-y-auto space-y-5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-semibold flex items-center gap-2">
+                    <TrendingDown className="w-4 h-4" style={{ color: "var(--vf-brand)" }} />
+                    Depreciation &amp; Valuation — {valuationAsset.name}
+                  </h3>
+                  <p className="text-xs mt-1" style={{ color: "var(--vf-ink-muted)" }}>
+                    Recorded as a valuation snapshot — updates Net Worth and asset history without counting as spending in Cash Flow or Budgets.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setValuationAsset(null)}
+                  className="vf-btn-secondary text-xs py-1 px-2.5"
+                >
+                  Close
+                </button>
+              </div>
+
+              <div
+                className="grid grid-cols-2 gap-3 p-3 rounded-lg text-xs"
+                style={{ backgroundColor: "var(--vf-surface-subtle)" }}
+              >
+                <div>
+                  <div style={{ color: "var(--vf-ink-muted)" }}>Current Value</div>
+                  <div className="text-base font-semibold tabular-nums mt-0.5">
+                    {formatMoney(valuationAsset.current_balance, valuationAsset.currency)}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ color: "var(--vf-ink-muted)" }}>Initial Value</div>
+                  <div className="text-base font-semibold tabular-nums mt-0.5">
+                    {formatMoney(valuationAsset.initial_value, valuationAsset.currency)}
+                  </div>
+                </div>
+              </div>
+
+              {valuationError && (
+                <div
+                  className="p-2.5 rounded-lg text-xs"
+                  style={{ backgroundColor: "var(--vf-negative-soft)", color: "var(--vf-negative)" }}
+                >
+                  {valuationError}
+                </div>
+              )}
+
+              <form onSubmit={handleSaveValuation} className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-medium mb-1.5">Adjustment Method</label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setValuationMode("depreciate_amount");
+                        setValuationInput("");
+                      }}
+                      className={
+                        valuationMode === "depreciate_amount"
+                          ? "vf-btn-primary text-xs py-1.5 justify-center"
+                          : "vf-btn-secondary text-xs py-1.5 justify-center"
+                      }
+                    >
+                      Depreciate by {valuationAsset.currency}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setValuationMode("depreciate_pct");
+                        setValuationInput("");
+                      }}
+                      className={
+                        valuationMode === "depreciate_pct"
+                          ? "vf-btn-primary text-xs py-1.5 justify-center"
+                          : "vf-btn-secondary text-xs py-1.5 justify-center"
+                      }
+                    >
+                      Depreciate by %
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setValuationMode("set_value");
+                        setValuationInput(String(valuationAsset.current_balance));
+                      }}
+                      className={
+                        valuationMode === "set_value"
+                          ? "vf-btn-primary text-xs py-1.5 justify-center"
+                          : "vf-btn-secondary text-xs py-1.5 justify-center"
+                      }
+                    >
+                      Set New Value
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {valuationMode === "depreciate_amount"
+                        ? `Depreciation Amount (${valuationAsset.currency})`
+                        : valuationMode === "depreciate_pct"
+                        ? "Depreciation Percent (%)"
+                        : `Updated Valuation (${valuationAsset.currency})`}
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max={valuationMode === "depreciate_pct" ? "100" : undefined}
+                      className="vf-input w-full tabular-nums"
+                      placeholder={
+                        valuationMode === "depreciate_pct" ? "e.g. 10" : "e.g. 2500.00"
+                      }
+                      value={valuationInput}
+                      onChange={(e) => setValuationInput(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Effective Date</label>
+                    <input
+                      type="date"
+                      className="vf-input w-full text-xs"
+                      value={valuationDate}
+                      onChange={(e) => setValuationDate(e.target.value)}
+                      required
+                    />
+                  </div>
+                </div>
+
+                {previewVal !== null && previewDelta !== null && (
+                  <div
+                    className="p-3 rounded-lg text-xs flex flex-wrap items-center justify-between gap-2 tabular-nums"
+                    style={{ backgroundColor: "var(--vf-surface-subtle)" }}
+                  >
+                    <span style={{ color: "var(--vf-ink-secondary)" }}>
+                      New asset value on <strong>{formatShortDate(valuationDate)}</strong>:
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-sm">
+                        {formatMoney(previewVal, valuationAsset.currency)}
+                      </span>
+                      <span
+                        className="vf-badge text-[11px]"
+                        style={{
+                          backgroundColor:
+                            previewDelta < 0
+                              ? "var(--vf-negative-soft)"
+                              : previewDelta > 0
+                              ? "var(--vf-positive-soft)"
+                              : "var(--vf-surface)",
+                          color:
+                            previewDelta < 0
+                              ? "var(--vf-negative)"
+                              : previewDelta > 0
+                              ? "var(--vf-positive)"
+                              : "var(--vf-ink-muted)",
+                        }}
+                      >
+                        {formatMoney(previewDelta, valuationAsset.currency, { signed: true })}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={valuationSaving}
+                    className="vf-btn-primary text-xs py-2 px-4"
+                  >
+                    {valuationSaving ? "Recording..." : "Record Valuation Snapshot"}
+                  </button>
+                </div>
+              </form>
+
+              <div className="border-t pt-4" style={{ borderColor: "var(--vf-border)" }}>
+                <div className="text-xs font-semibold mb-2.5 flex items-center justify-between">
+                  <span>Valuation &amp; Depreciation History ({valuationHistory.length})</span>
+                  <span className="font-normal" style={{ color: "var(--vf-ink-muted)" }}>
+                    Oldest → Newest
+                  </span>
+                </div>
+                {valuationLoading ? (
+                  <p className="text-xs py-4 text-center" style={{ color: "var(--vf-ink-muted)" }}>
+                    Loading history...
+                  </p>
+                ) : valuationHistory.length === 0 ? (
+                  <p className="text-xs py-4 text-center" style={{ color: "var(--vf-ink-muted)" }}>
+                    No valuation snapshots recorded yet.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                    <table className="vf-table w-full text-xs">
+                      <thead>
+                        <tr>
+                          <th>Date</th>
+                          <th>Type</th>
+                          <th className="text-right">Value</th>
+                          <th className="text-right">Change</th>
+                          <th className="text-right">Remove</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {valuationHistory.map((snap: any, idx: number) => {
+                          const prev = idx > 0 ? Number(valuationHistory[idx - 1].balance) : null;
+                          const curr = Number(snap.balance);
+                          const delta = prev !== null ? Math.round((curr - prev) * 100) / 100 : null;
+                          const badgeLabel =
+                            snap.source === "depreciation"
+                              ? "Depreciation"
+                              : snap.source === "appreciation"
+                              ? "Appreciation"
+                              : idx === 0
+                              ? "Initial"
+                              : "Valuation";
+                          return (
+                            <tr key={snap.id}>
+                              <td className="tabular-nums whitespace-nowrap">
+                                {formatShortDate(snap.snapshot_date)}
+                              </td>
+                              <td>
+                                <span
+                                  className="vf-badge text-[10px]"
+                                  style={{
+                                    backgroundColor:
+                                      snap.source === "depreciation"
+                                        ? "var(--vf-negative-soft)"
+                                        : snap.source === "appreciation"
+                                        ? "var(--vf-positive-soft)"
+                                        : "var(--vf-surface-subtle)",
+                                    color:
+                                      snap.source === "depreciation"
+                                        ? "var(--vf-negative)"
+                                        : snap.source === "appreciation"
+                                        ? "var(--vf-positive)"
+                                        : "var(--vf-ink-secondary)",
+                                  }}
+                                >
+                                  {badgeLabel}
+                                </span>
+                              </td>
+                              <td className="text-right tabular-nums font-medium">
+                                {formatMoney(curr, snap.currency || valuationAsset.currency)}
+                              </td>
+                              <td
+                                className="text-right tabular-nums"
+                                style={{
+                                  color:
+                                    delta === null || delta === 0
+                                      ? "var(--vf-ink-muted)"
+                                      : delta < 0
+                                      ? "var(--vf-negative)"
+                                      : "var(--vf-positive)",
+                                }}
+                              >
+                                {delta !== null
+                                  ? formatMoney(delta, snap.currency || valuationAsset.currency, { signed: true })
+                                  : "—"}
+                              </td>
+                              <td className="text-right">
+                                {valuationHistory.length > 1 ? (
+                                  <button
+                                    type="button"
+                                    title="Delete this valuation snapshot"
+                                    onClick={() => handleDeleteValuationSnapshot(snap.id)}
+                                    className="vf-btn-secondary p-1"
+                                    style={{ color: "var(--vf-negative)" }}
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                ) : (
+                                  <span className="text-[10px]" style={{ color: "var(--vf-ink-muted)" }}>
+                                    Base
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

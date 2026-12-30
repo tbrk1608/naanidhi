@@ -6,7 +6,7 @@ import { Building2, CreditCard, Landmark, Merge, Pencil, Plus, Trash2, TrendingU
 import { api, CurrencyItem, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatMoney, formatShortDate } from "@/lib/format";
 import { InfoTooltip } from "@/components/InfoTooltip";
-import { DateRangeControl, DateRangeValue } from "@/components/DateRangeControl";
+import { DateRangeControl, DateRangeValue, presetToDates } from "@/components/DateRangeControl";
 
 interface AccountsViewProps {
   displayCurrency: DisplayCurrency;
@@ -73,12 +73,18 @@ export function AccountsView({ displayCurrency, regionFilter, currencies }: Acco
   const [customInstName, setCustomInstName] = useState("");
 
   async function load() {
+    const resolved =
+      dateRange.label === "Custom"
+        ? { startDate: dateRange.startDate || undefined, endDate: dateRange.endDate || undefined }
+        : dateRange.label === "YTD"
+        ? presetToDates("YTD", dateRange.months)
+        : {};
     const [accts, insts, netWorth] = await Promise.all([
       api.listAccounts(displayCurrency, regionFilter),
       api.listInstitutions(),
       api.getNetWorth(displayCurrency, regionFilter, dateRange.months, {
-        startDate: dateRange.label === "Custom" ? dateRange.startDate || undefined : undefined,
-        endDate: dateRange.label === "Custom" ? dateRange.endDate || undefined : undefined,
+        startDate: resolved.startDate,
+        endDate: resolved.endDate,
       }),
     ]);
     setAccounts(accts);

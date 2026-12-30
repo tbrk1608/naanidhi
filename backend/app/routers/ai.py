@@ -78,7 +78,8 @@ async def post_ai_categorize_suggestions(
 ) -> dict:
     return await suggest_categories_with_ai(
         db,
-        limit=payload.limit,
+        limit=payload.page_size or payload.limit,
+        page=payload.page,
         use_llm=payload.use_llm,
     )
 

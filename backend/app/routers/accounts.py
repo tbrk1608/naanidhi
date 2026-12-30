@@ -240,6 +240,36 @@ def list_account_snapshots(account_id: uuid.UUID, db: Session = Depends(get_db))
     ]
 
 
+@router.delete("/{account_id}/snapshots/{snapshot_id}")
+def delete_account_snapshot(
+    account_id: uuid.UUID,
+    snapshot_id: uuid.UUID,
+    db: Session = Depends(get_db),
+) -> dict:
+    acc = db.get(Account, account_id)
+    if not acc:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    snap = db.scalar(
+        select(BalanceSnapshot).where(
+            and_(BalanceSnapshot.id == snapshot_id, BalanceSnapshot.account_id == account_id)
+        )
+    )
+    if not snap:
+        raise HTTPException(status_code=404, detail="Snapshot not found.")
+    db.delete(snap)
+    db.flush()
+    latest = db.scalar(
+        select(BalanceSnapshot)
+        .where(BalanceSnapshot.account_id == account_id)
+        .order_by(BalanceSnapshot.snapshot_date.desc())
+        .limit(1)
+    )
+    if latest is not None:
+        acc.current_balance = latest.balance
+    db.commit()
+    return {"deleted": True, "current_balance": float(acc.current_balance)}
+
+
 @router.post("/{account_id}/merge")
 def merge_account(
     account_id: uuid.UUID,

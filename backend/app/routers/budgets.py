@@ -11,7 +11,7 @@ from app.database import get_db
 from app.models import Budget
 from app.routers.auth import require_unlocked
 from app.schemas import BudgetUpsert
-from app.services.analytics import compute_budgets_for_month
+from app.services.analytics import compute_annual_budgets, compute_budgets_for_month
 
 router = APIRouter(prefix="/api/budgets", tags=["budgets"], dependencies=[Depends(require_unlocked)])
 
@@ -27,6 +27,24 @@ def get_budgets(
     return compute_budgets_for_month(
         db,
         month_str=target_month,
+        display_currency=display_currency.upper(),
+        currency_filter=currency_filter,
+    )
+
+
+@router.get("/annual")
+def get_annual_budgets(
+    year: int | None = Query(default=None, ge=2000, le=2100),
+    month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
+    display_currency: str = Query(default="USD"),
+    currency_filter: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> dict:
+    target_year = year or date.today().year
+    return compute_annual_budgets(
+        db,
+        year=target_year,
+        selected_month=month,
         display_currency=display_currency.upper(),
         currency_filter=currency_filter,
     )
@@ -58,6 +76,12 @@ def upsert_budget(
             )
         )
     db.commit()
+    if len(payload.month) == 4:
+        return compute_annual_budgets(
+            db,
+            year=int(payload.month),
+            display_currency=display_currency.upper(),
+        )
     return compute_budgets_for_month(db, month_str=payload.month, display_currency=display_currency.upper())
 
 

@@ -1,9 +1,21 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { AlertTriangle, Check, CheckCheck, Cpu, Send, Sparkles, Trash2 } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  CheckCheck,
+  ChevronLeft,
+  ChevronRight,
+  Cpu,
+  Send,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { api, DisplayCurrency } from "@/lib/api";
 import { formatCategoryLabel, formatMoney } from "@/lib/format";
+
+const LEAVE_UNCATEGORIZED = "__uncategorized__";
 
 interface AskAiViewProps {
   displayCurrency: DisplayCurrency;
@@ -23,6 +35,9 @@ function sourceBadge(source?: string) {
   if (source === "ollama") {
     return { label: "Local AI", bg: "var(--vf-brand-soft)", color: "var(--vf-brand)" };
   }
+  if (source === "manual") {
+    return { label: "Manual", bg: "var(--vf-warning-soft)", color: "var(--vf-warning)" };
+  }
   return { label: "Keyword", bg: "var(--vf-surface-subtle)", color: "var(--vf-ink-muted)" };
 }
 
@@ -37,8 +52,19 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
   const [scanningAi, setScanningAi] = useState(false);
   const [applyingAi, setApplyingAi] = useState(false);
   const [aiScanNote, setAiScanNote] = useState<string | null>(null);
+  const [aiPage, setAiPage] = useState(1);
+  const [aiTotalPages, setAiTotalPages] = useState(1);
+  const [aiTotalMerchants, setAiTotalMerchants] = useState(0);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+
+  const sortedCategories = useMemo(
+    () =>
+      [...categories].sort((a, b) =>
+        formatCategoryLabel(a).localeCompare(formatCategoryLabel(b), undefined, { sensitivity: "base" })
+      ),
+    [categories]
+  );
 
   async function load() {
     const [st, msgs, anom, sugg, cats] = await Promise.all([
@@ -76,21 +102,33 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
     }
   }
 
-  async function handleScanWithLocalAi() {
+  function getChosenCategory(s: any): string {
+    if (Object.prototype.hasOwnProperty.call(catOverrides, s.merchant_name)) {
+      return catOverrides[s.merchant_name];
+    }
+    return s.suggested_category_id || LEAVE_UNCATEGORIZED;
+  }
+
+  async function handleScanWithLocalAi(targetPage = 1) {
     setScanningAi(true);
     setAiScanNote(null);
     try {
-      const res = await api.aiCategorizeSuggestions(20, true);
+      const res = await api.aiCategorizeSuggestions(20, true, targetPage);
       setSuggestions(res.suggestions || []);
+      setAiPage(res.page || targetPage);
+      setAiTotalPages(res.total_pages || 1);
+      setAiTotalMerchants(res.total_uncategorized_merchants || 0);
       setCatOverrides({});
       if (res.ollama_error) {
         setAiScanNote(res.ollama_error);
       } else if (res.ollama_used) {
         setAiScanNote(
-          `Scanned with local ${res.ollama_model} (100% offline). Found ${(res.suggestions || []).length} suggestion(s).`
+          `Page ${res.page || targetPage}/${res.total_pages || 1} scanned with local ${res.ollama_model} (${res.total_uncategorized_merchants || 0} uncategorized merchant(s)).`
         );
       } else if ((res.suggestions || []).length > 0) {
-        setAiScanNote("Matched uncategorized merchants using your learned history and local keywords.");
+        setAiScanNote(
+          `Page ${res.page || targetPage}/${res.total_pages || 1} (${res.total_uncategorized_merchants || 0} uncategorized merchant(s)).`
+        );
       } else {
         setAiScanNote("No uncategorized merchants found.");
       }
@@ -102,9 +140,10 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
   }
 
   async function acceptSuggestion(s: any) {
+    const chosenCatId = getChosenCategory(s);
+    if (!chosenCatId || chosenCatId === LEAVE_UNCATEGORIZED) return;
     setApplyingAi(true);
     try {
-      const chosenCatId = catOverrides[s.merchant_name] || s.suggested_category_id;
       const res = await api.aiCategorizeApply([
         {
           merchant_name: s.merchant_name,
@@ -114,6 +153,7 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
         },
       ]);
       setSuggestions((prev) => prev.filter((item) => item.merchant_name !== s.merchant_name));
+      setAiTotalMerchants((n) => Math.max(0, n - res.applied_merchants));
       setAiScanNote(
         `Categorized ${res.updated_transactions} transaction(s) for "${s.merchant_name}"${
           res.rules_saved > 0 ? " and saved a rule for future imports." : "."
@@ -125,20 +165,30 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
   }
 
   async function acceptAllSuggestions() {
-    if (!suggestions.length) return;
+    const actionable = suggestions
+      .map((s) => ({ s, catId: getChosenCategory(s) }))
+      .filter((x) => Boolean(x.catId) && x.catId !== LEAVE_UNCATEGORIZED);
+    const leftCount = suggestions.length - actionable.length;
+    if (!actionable.length) {
+      setAiScanNote("All merchants on this page are set to leave uncategorized.");
+      return;
+    }
     setApplyingAi(true);
     try {
-      const items = suggestions.map((s) => ({
+      const items = actionable.map(({ s, catId }) => ({
         merchant_name: s.merchant_name,
-        category_id: catOverrides[s.merchant_name] || s.suggested_category_id,
+        category_id: catId,
         save_rule: saveAsRule,
         apply_to_all_matching: false,
       }));
       const res = await api.aiCategorizeApply(items);
-      setSuggestions([]);
-      setCatOverrides({});
+      const appliedSet = new Set(actionable.map(({ s }) => s.merchant_name));
+      setSuggestions((prev) => prev.filter((s) => !appliedSet.has(s.merchant_name)));
+      setAiTotalMerchants((n) => Math.max(0, n - res.applied_merchants));
       setAiScanNote(
-        `Applied ${res.applied_merchants} merchant(s) (${res.updated_transactions} transaction(s) updated, ${res.rules_saved} rule(s) saved).`
+        `Applied ${res.applied_merchants} merchant(s) (${res.updated_transactions} txns, ${res.rules_saved} rule(s))${
+          leftCount > 0 ? ` · ${leftCount} left uncategorized` : ""
+        }.`
       );
     } finally {
       setApplyingAi(false);
@@ -320,7 +370,7 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
             </div>
             <button
               type="button"
-              onClick={handleScanWithLocalAi}
+              onClick={() => handleScanWithLocalAi(1)}
               disabled={scanningAi}
               className="vf-btn-secondary text-[11px] py-1 px-2.5"
               title="Uses your learned history + local Ollama LLM (100% offline) to classify uncategorized merchants"
@@ -339,17 +389,23 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
               />
               Save as Rules for future imports
             </label>
-            {suggestions.length > 1 && (
-              <button
-                type="button"
-                disabled={applyingAi}
-                onClick={acceptAllSuggestions}
-                className="vf-btn-primary text-[11px] py-1 px-2.5"
-              >
-                <CheckCheck className="w-3 h-3" />
-                Approve All ({suggestions.length})
-              </button>
-            )}
+            {(() => {
+              const readyCount = suggestions.filter((s) => {
+                const c = getChosenCategory(s);
+                return Boolean(c) && c !== LEAVE_UNCATEGORIZED;
+              }).length;
+              return suggestions.length > 0 ? (
+                <button
+                  type="button"
+                  disabled={applyingAi || readyCount === 0}
+                  onClick={acceptAllSuggestions}
+                  className="vf-btn-primary text-[11px] py-1 px-2.5 disabled:opacity-40"
+                >
+                  <CheckCheck className="w-3 h-3" />
+                  Approve Page ({readyCount})
+                </button>
+              ) : null;
+            })()}
           </div>
 
           {aiScanNote && (
@@ -364,9 +420,14 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
           <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-0.5">
             {suggestions.map((s) => {
               const badge = sourceBadge(s.source);
-              const selectedCat = catOverrides[s.merchant_name] || s.suggested_category_id;
+              const selectedCat = getChosenCategory(s);
+              const isUncat = !selectedCat || selectedCat === LEAVE_UNCATEGORIZED;
               return (
-                <div key={s.merchant_name} className="vf-card-subtle p-3 text-xs space-y-2">
+                <div
+                  key={s.merchant_name}
+                  className="vf-card-subtle p-3 text-xs space-y-2"
+                  style={{ opacity: isUncat ? 0.78 : 1 }}
+                >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="font-semibold truncate">{s.merchant_name}</div>
@@ -408,7 +469,8 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
                         setCatOverrides((prev) => ({ ...prev, [s.merchant_name]: e.target.value }))
                       }
                     >
-                      {categories.map((c) => (
+                      <option value={LEAVE_UNCATEGORIZED}>— Leave uncategorized —</option>
+                      {sortedCategories.map((c) => (
                         <option key={c.id} value={c.id}>
                           {formatCategoryLabel(c)}
                         </option>
@@ -416,17 +478,43 @@ export function AskAiView({ displayCurrency }: AskAiViewProps) {
                     </select>
                     <button
                       type="button"
-                      disabled={applyingAi}
+                      disabled={applyingAi || isUncat}
                       onClick={() => acceptSuggestion(s)}
-                      className="vf-btn-primary text-[11px] py-1 px-2.5 shrink-0"
+                      className="vf-btn-primary text-[11px] py-1 px-2.5 shrink-0 disabled:opacity-40"
                     >
-                      <Check className="w-3 h-3" /> Apply
+                      <Check className="w-3 h-3" /> {isUncat ? "Skipped" : "Apply"}
                     </button>
                   </div>
                 </div>
               );
             })}
           </div>
+
+          {aiTotalPages > 1 && (
+            <div className="flex items-center justify-between pt-2 border-t text-[11px]" style={{ borderColor: "var(--vf-border)" }}>
+              <span className="tabular-nums" style={{ color: "var(--vf-ink-muted)" }}>
+                Page {aiPage} / {aiTotalPages} ({aiTotalMerchants} left)
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={scanningAi || applyingAi || aiPage <= 1}
+                  onClick={() => handleScanWithLocalAi(Math.max(1, aiPage - 1))}
+                  className="vf-btn-secondary text-[11px] py-1 px-2 disabled:opacity-40"
+                >
+                  <ChevronLeft className="w-3 h-3" /> Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={scanningAi || applyingAi || aiPage >= aiTotalPages}
+                  onClick={() => handleScanWithLocalAi(Math.min(aiTotalPages, aiPage + 1))}
+                  className="vf-btn-secondary text-[11px] py-1 px-2 disabled:opacity-40"
+                >
+                  Next <ChevronRight className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          )}
 
           {suggestions.length === 0 && (
             <p className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>

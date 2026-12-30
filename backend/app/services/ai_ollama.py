@@ -327,7 +327,6 @@ def _collect_uncategorized_groups(
             select(Transaction)
             .where(Transaction.category_id.is_(None), Transaction.is_transfer.is_(False))
             .order_by(desc(Transaction.posted_date))
-            .limit(500)
         ).all()
     )
 
@@ -440,12 +439,13 @@ async def suggest_categories_with_ai(
     db: Session,
     *,
     limit: int = 25,
+    page: int = 1,
     use_llm: bool = True,
 ) -> dict[str, Any]:
-    """Categorize uncategorized merchants 100% locally: learned history -> heuristics -> local Ollama LLM.
+    """Categorize uncategorized merchants 100% locally with full pagination.
 
-    Sends only brand-new/unmatched merchants plus few-shot examples from the user's own past manual
-    mappings to local Ollama (zero internet required).
+    Pipeline per page: learned history -> local keyword heuristics -> local Ollama LLM
+    -> manual fallback (so every uncategorized merchant can be categorized or left uncategorized).
     """
     base_url, model = get_ollama_config(db)
     categories, known_map, few_shot_examples, groups, total_uncat_txs = _collect_uncategorized_groups(db)
@@ -459,12 +459,17 @@ async def suggest_categories_with_ai(
             cat_by_full[f"{parent_name} > {c.name}".lower()] = c
             cat_by_full[f"{parent_name} › {c.name}".lower()] = c
 
-    suggestions: list[dict[str, Any]] = []
+    page_size = max(1, min(50, limit))
+    total_merchants = len(groups)
+    total_pages = max(1, (total_merchants + page_size - 1) // page_size) if total_merchants > 0 else 1
+    safe_page = max(1, min(page, total_pages))
+    start_idx = (safe_page - 1) * page_size
+    page_groups = groups[start_idx : start_idx + page_size]
+
+    suggestions_by_key: dict[str, dict[str, Any]] = {}
     unmatched_groups: list[dict[str, Any]] = []
 
-    for g in groups:
-        if len(suggestions) + len(unmatched_groups) >= limit:
-            break
+    for g in page_groups:
         tx: Transaction = g["sample_tx"]
         m_key = g["merchant_key"]
 
@@ -472,40 +477,36 @@ async def suggest_categories_with_ai(
             top_cat_id = max(known_map[m_key].items(), key=lambda x: x[1])[0]
             cat = cat_by_id.get(top_cat_id)
             if cat:
-                suggestions.append(
-                    {
-                        "transaction_id": str(tx.id),
-                        "merchant_name": g["merchant_name"],
-                        "raw_description": tx.raw_description,
-                        "sample_amount": float(tx.amount),
-                        "currency": tx.currency,
-                        "matching_count": g["matching_count"],
-                        "suggested_category_id": str(cat.id),
-                        "suggested_category_name": cat.name,
-                        "source": "history",
-                        "confidence": "high",
-                        "reason": "Learned from your past categorizations",
-                    }
-                )
-                continue
-
-        heur_cat = _match_heuristic_category(tx, cat_by_name)
-        if heur_cat:
-            suggestions.append(
-                {
+                suggestions_by_key[m_key] = {
                     "transaction_id": str(tx.id),
                     "merchant_name": g["merchant_name"],
                     "raw_description": tx.raw_description,
                     "sample_amount": float(tx.amount),
                     "currency": tx.currency,
                     "matching_count": g["matching_count"],
-                    "suggested_category_id": str(heur_cat.id),
-                    "suggested_category_name": heur_cat.name,
-                    "source": "heuristic",
-                    "confidence": "medium",
-                    "reason": "Keyword match",
+                    "suggested_category_id": str(cat.id),
+                    "suggested_category_name": cat.name,
+                    "source": "history",
+                    "confidence": "high",
+                    "reason": "Learned from your past categorizations",
                 }
-            )
+                continue
+
+        heur_cat = _match_heuristic_category(tx, cat_by_name)
+        if heur_cat:
+            suggestions_by_key[m_key] = {
+                "transaction_id": str(tx.id),
+                "merchant_name": g["merchant_name"],
+                "raw_description": tx.raw_description,
+                "sample_amount": float(tx.amount),
+                "currency": tx.currency,
+                "matching_count": g["matching_count"],
+                "suggested_category_id": str(heur_cat.id),
+                "suggested_category_name": heur_cat.name,
+                "source": "heuristic",
+                "confidence": "medium",
+                "reason": "Keyword match",
+            }
             continue
 
         unmatched_groups.append(g)
@@ -520,7 +521,7 @@ async def suggest_categories_with_ai(
                 "group": c.group_name,
                 **({"parent": cat_by_id[c.parent_id].name} if c.parent_id and c.parent_id in cat_by_id else {}),
             }
-            for c in categories
+            for c in sorted(categories, key=lambda x: x.name.lower())
         ]
         merchant_batch = [
             {
@@ -530,7 +531,7 @@ async def suggest_categories_with_ai(
                 "currency": g["sample_tx"].currency,
                 "direction": "inflow" if Decimal(g["sample_tx"].amount) > 0 else "outflow",
             }
-            for g in unmatched_groups[:20]
+            for g in unmatched_groups
         ]
 
         examples_text = (
@@ -595,27 +596,52 @@ async def suggest_categories_with_ai(
                         conf = "medium"
                     reason = str(item.get("reason") or f"Suggested by local Ollama ({model})").strip()[:120]
                     tx = g["sample_tx"]
-                    suggestions.append(
-                        {
-                            "transaction_id": str(tx.id),
-                            "merchant_name": g["merchant_name"],
-                            "raw_description": tx.raw_description,
-                            "sample_amount": float(tx.amount),
-                            "currency": tx.currency,
-                            "matching_count": g["matching_count"],
-                            "suggested_category_id": str(cat.id),
-                            "suggested_category_name": cat.name,
-                            "source": "ollama",
-                            "confidence": conf,
-                            "reason": reason,
-                        }
-                    )
+                    suggestions_by_key[m_key] = {
+                        "transaction_id": str(tx.id),
+                        "merchant_name": g["merchant_name"],
+                        "raw_description": tx.raw_description,
+                        "sample_amount": float(tx.amount),
+                        "currency": tx.currency,
+                        "matching_count": g["matching_count"],
+                        "suggested_category_id": str(cat.id),
+                        "suggested_category_name": cat.name,
+                        "source": "ollama",
+                        "confidence": conf,
+                        "reason": reason,
+                    }
         except Exception as exc:
-            ollama_error = f"Local Ollama offline or busy ({exc.__class__.__name__}); showing learned & keyword matches only."
+            ollama_error = f"Local Ollama offline or busy ({exc.__class__.__name__}); showing learned & keyword matches plus manual pick."
+
+    # Preserve deterministic page order and include any remaining unmatched merchants so none are hidden
+    ordered_suggestions: list[dict[str, Any]] = []
+    for g in page_groups:
+        m_key = g["merchant_key"]
+        if m_key in suggestions_by_key:
+            ordered_suggestions.append(suggestions_by_key[m_key])
+        else:
+            tx = g["sample_tx"]
+            ordered_suggestions.append(
+                {
+                    "transaction_id": str(tx.id),
+                    "merchant_name": g["merchant_name"],
+                    "raw_description": tx.raw_description,
+                    "sample_amount": float(tx.amount),
+                    "currency": tx.currency,
+                    "matching_count": g["matching_count"],
+                    "suggested_category_id": None,
+                    "suggested_category_name": None,
+                    "source": "manual",
+                    "confidence": "low",
+                    "reason": "No automatic match — choose a category or leave uncategorized",
+                }
+            )
 
     return {
-        "suggestions": suggestions[:limit],
-        "total_uncategorized_merchants": len(groups),
+        "suggestions": ordered_suggestions,
+        "page": safe_page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+        "total_uncategorized_merchants": total_merchants,
         "total_uncategorized_transactions": total_uncat_txs,
         "ollama_used": ollama_used,
         "ollama_model": model,

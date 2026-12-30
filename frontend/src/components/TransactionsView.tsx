@@ -1,11 +1,25 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { ArrowLeftRight, Check, CheckCheck, Plus, Search, Sparkles, Split, Trash2, X } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  ArrowLeftRight,
+  Check,
+  CheckCheck,
+  ChevronLeft,
+  ChevronRight,
+  Plus,
+  Search,
+  Sparkles,
+  Split,
+  Trash2,
+  X,
+} from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatCategoryLabel, formatMoney, formatShortDate } from "@/lib/format";
 import { DateRangeControl, DateRangeValue, presetToDates } from "@/components/DateRangeControl";
 import { SortableTh, useTableSort } from "@/components/SortableTh";
+
+const LEAVE_UNCATEGORIZED = "__uncategorized__";
 
 const TX_RANGE_PRESETS = [
   { label: "ALL", months: 0 },
@@ -63,6 +77,9 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
   const [showAiModal, setShowAiModal] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiApplying, setAiApplying] = useState(false);
+  const [aiPage, setAiPage] = useState(1);
+  const [aiPageSize, setAiPageSize] = useState(20);
+  const [aiTotalPages, setAiTotalPages] = useState(1);
   const [aiMeta, setAiMeta] = useState<{
     ollama_used: boolean;
     ollama_model: string;
@@ -73,6 +90,14 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
   const [aiSuggestions, setAiSuggestions] = useState<any[]>([]);
   const [aiCatOverrides, setAiCatOverrides] = useState<Record<string, string>>({});
   const [aiSaveRules, setAiSaveRules] = useState(true);
+
+  const sortedCategories = useMemo(
+    () =>
+      [...categories].sort((a, b) =>
+        formatCategoryLabel(a).localeCompare(formatCategoryLabel(b), undefined, { sensitivity: "base" })
+      ),
+    [categories]
+  );
 
   async function loadMeta() {
     const [accts, cats] = await Promise.all([
@@ -198,15 +223,17 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
     }
   }
 
-  async function openAiCategorizer() {
+  async function fetchAiPage(targetPage = 1, targetPageSize = aiPageSize) {
     setShowAiModal(true);
     setAiLoading(true);
-    setAiMeta(null);
+    setAiPage(targetPage);
     setAiSuggestions([]);
     setAiCatOverrides({});
     try {
-      const res = await api.aiCategorizeSuggestions(25, true);
+      const res = await api.aiCategorizeSuggestions(targetPageSize, true, targetPage);
       setAiSuggestions(res.suggestions || []);
+      setAiPage(res.page || targetPage);
+      setAiTotalPages(res.total_pages || 1);
       setAiMeta({
         ollama_used: Boolean(res.ollama_used),
         ollama_model: res.ollama_model || "",
@@ -227,23 +254,50 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
     }
   }
 
+  function openAiCategorizer() {
+    fetchAiPage(1, aiPageSize);
+  }
+
+  function getSelectedAiCategory(s: any): string {
+    if (Object.prototype.hasOwnProperty.call(aiCatOverrides, s.merchant_name)) {
+      return aiCatOverrides[s.merchant_name];
+    }
+    return s.suggested_category_id || LEAVE_UNCATEGORIZED;
+  }
+
   async function applyAiItems(itemsToApply: any[]) {
-    if (!itemsToApply.length) return;
+    const actionable = itemsToApply
+      .map((s) => ({ s, catId: getSelectedAiCategory(s) }))
+      .filter((x) => Boolean(x.catId) && x.catId !== LEAVE_UNCATEGORIZED);
+    const leftUncatCount = itemsToApply.length - actionable.length;
+    if (!actionable.length) {
+      setStatusMsg("No categories selected to apply — all selected merchants were left uncategorized.");
+      return;
+    }
     setAiApplying(true);
     try {
-      const payload = itemsToApply.map((s) => ({
+      const payload = actionable.map(({ s, catId }) => ({
         merchant_name: s.merchant_name,
-        category_id: aiCatOverrides[s.merchant_name] || s.suggested_category_id,
+        category_id: catId,
         save_rule: aiSaveRules,
         apply_to_all_matching: false,
       }));
       const res = await api.aiCategorizeApply(payload);
-      const appliedNames = new Set(itemsToApply.map((s) => s.merchant_name));
+      const appliedNames = new Set(actionable.map(({ s }) => s.merchant_name));
       setAiSuggestions((prev) => prev.filter((s) => !appliedNames.has(s.merchant_name)));
+      setAiMeta((prev) =>
+        prev
+          ? {
+              ...prev,
+              total_uncategorized_merchants: Math.max(0, prev.total_uncategorized_merchants - res.applied_merchants),
+              total_uncategorized_transactions: Math.max(0, prev.total_uncategorized_transactions - res.updated_transactions),
+            }
+          : prev
+      );
       setStatusMsg(
         `Auto-categorized ${res.updated_transactions} transaction(s) across ${res.applied_merchants} merchant(s)${
-          res.rules_saved > 0 ? ` and saved ${res.rules_saved} rule(s) for future imports` : ""
-        }.`
+          res.rules_saved > 0 ? ` and saved ${res.rules_saved} rule(s)` : ""
+        }${leftUncatCount > 0 ? ` (${leftUncatCount} left uncategorized)` : ""}.`
       );
       loadTxs();
     } finally {
@@ -898,12 +952,16 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                       ? { label: "Learned", bg: "var(--vf-positive-soft)", color: "var(--vf-positive)" }
                       : s.source === "ollama"
                       ? { label: "Local AI", bg: "var(--vf-brand-soft)", color: "var(--vf-brand)" }
-                      : { label: "Keyword", bg: "var(--vf-surface-subtle)", color: "var(--vf-ink-muted)" };
-                  const chosenCat = aiCatOverrides[s.merchant_name] || s.suggested_category_id;
+                      : s.source === "heuristic"
+                      ? { label: "Keyword", bg: "var(--vf-surface-subtle)", color: "var(--vf-ink-muted)" }
+                      : { label: "Manual", bg: "var(--vf-warning-soft)", color: "var(--vf-warning)" };
+                  const chosenCat = getSelectedAiCategory(s);
+                  const isUncat = !chosenCat || chosenCat === LEAVE_UNCATEGORIZED;
                   return (
                     <div
                       key={s.merchant_name}
                       className="vf-card-subtle p-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      style={{ opacity: isUncat ? 0.78 : 1 }}
                     >
                       <div className="min-w-0 space-y-0.5 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
@@ -931,13 +989,14 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <select
-                          className="vf-input text-xs py-1 px-2 max-w-[190px]"
+                          className="vf-input text-xs py-1 px-2 max-w-[205px]"
                           value={chosenCat}
                           onChange={(e) =>
                             setAiCatOverrides((prev) => ({ ...prev, [s.merchant_name]: e.target.value }))
                           }
                         >
-                          {categories.map((c) => (
+                          <option value={LEAVE_UNCATEGORIZED}>— Leave uncategorized —</option>
+                          {sortedCategories.map((c) => (
                             <option key={c.id} value={c.id}>
                               {formatCategoryLabel(c)}
                             </option>
@@ -945,11 +1004,12 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                         </select>
                         <button
                           type="button"
-                          disabled={aiApplying}
+                          disabled={aiApplying || isUncat}
                           onClick={() => applyAiItems([s])}
-                          className="vf-btn-primary text-xs py-1 px-2.5"
+                          className="vf-btn-primary text-xs py-1 px-2.5 disabled:opacity-40"
+                          title={isUncat ? "Select a category to approve, or leave uncategorized" : "Approve category"}
                         >
-                          <Check className="w-3.5 h-3.5" /> Approve
+                          <Check className="w-3.5 h-3.5" /> {isUncat ? "Skipped" : "Approve"}
                         </button>
                       </div>
                     </div>
@@ -957,36 +1017,83 @@ export function TransactionsView({ displayCurrency, regionFilter }: Transactions
                 })}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t" style={{ borderColor: "var(--vf-border)" }}>
-              <button
-                type="button"
-                onClick={openAiCategorizer}
-                disabled={aiLoading || aiApplying}
-                className="vf-btn-secondary text-xs"
-              >
-                Re-scan
-              </button>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAiModal(false)}
-                  className="vf-btn-secondary text-xs"
-                >
-                  Close
-                </button>
-                {aiSuggestions.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={aiApplying || aiLoading}
-                    onClick={() => applyAiItems(aiSuggestions)}
-                    className="vf-btn-primary text-xs"
-                  >
-                    <CheckCheck className="w-3.5 h-3.5" />
-                    {aiApplying ? "Applying..." : `Approve All (${aiSuggestions.length})`}
-                  </button>
-                )}
-              </div>
-            </div>
+            {(() => {
+              const readyCount = aiSuggestions.filter((s) => {
+                const c = getSelectedAiCategory(s);
+                return Boolean(c) && c !== LEAVE_UNCATEGORIZED;
+              }).length;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t text-xs" style={{ borderColor: "var(--vf-border)" }}>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => fetchAiPage(Math.max(1, aiPage - 1), aiPageSize)}
+                      disabled={aiLoading || aiApplying || aiPage <= 1}
+                      className="vf-btn-secondary text-xs py-1 px-2 disabled:opacity-40"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" /> Prev
+                    </button>
+                    <span className="tabular-nums px-1.5" style={{ color: "var(--vf-ink-muted)" }}>
+                      Page {aiPage} of {aiTotalPages}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => fetchAiPage(Math.min(aiTotalPages, aiPage + 1), aiPageSize)}
+                      disabled={aiLoading || aiApplying || aiPage >= aiTotalPages}
+                      className="vf-btn-secondary text-xs py-1 px-2 disabled:opacity-40"
+                    >
+                      Next <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                    <select
+                      aria-label="Merchants per page"
+                      className="vf-input text-xs py-1 px-2 ml-1"
+                      value={aiPageSize}
+                      disabled={aiLoading || aiApplying}
+                      onChange={(e) => {
+                        const sz = Number(e.target.value);
+                        setAiPageSize(sz);
+                        fetchAiPage(1, sz);
+                      }}
+                    >
+                      {[15, 20, 30, 50].map((sz) => (
+                        <option key={sz} value={sz}>
+                          {sz} / page
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => fetchAiPage(aiPage, aiPageSize)}
+                      disabled={aiLoading || aiApplying}
+                      className="vf-btn-secondary text-xs"
+                    >
+                      Re-scan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowAiModal(false)}
+                      className="vf-btn-secondary text-xs"
+                    >
+                      Close
+                    </button>
+                    {aiSuggestions.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={aiApplying || aiLoading || readyCount === 0}
+                        onClick={() => applyAiItems(aiSuggestions)}
+                        className="vf-btn-primary text-xs disabled:opacity-40"
+                      >
+                        <CheckCheck className="w-3.5 h-3.5" />
+                        {aiApplying ? "Applying..." : `Approve Page (${readyCount})`}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

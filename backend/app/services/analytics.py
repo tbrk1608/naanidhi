@@ -131,15 +131,27 @@ def compute_net_worth(
             db.scalars(select(BalanceSnapshot.account_id).where(BalanceSnapshot.account_id.in_(acct_ids)).distinct()).all()
         )
 
-    # Recompute today's totals respecting future-dated manual assets whose earliest snapshot is after today
+    # Recompute summary totals as of effective_end (today by default, or selected custom end_date)
+    # respecting future-dated manual assets whose earliest snapshot is after the valuation date
+    val_date = effective_end if (end_date is not None and end_date < today) else today
     total_assets = Decimal("0.00")
     total_liabilities = Decimal("0.00")
     breakdown = defaultdict(lambda: Decimal("0.00"))
     for acc in accounts:
         acct_snaps = snaps_by_acct.get(acc.id, [])
-        if acc.id in accts_with_any_snap and not any(s.snapshot_date <= today for s in acct_snaps):
-            continue
-        val = fx.convert(acc.current_balance, acc.currency, display_currency)
+        chosen_bal: Decimal | None = None
+        for s in acct_snaps:
+            if s.snapshot_date <= val_date:
+                chosen_bal = s.balance
+            else:
+                break
+        if chosen_bal is None:
+            if acc.id in accts_with_any_snap:
+                continue
+            chosen_bal = acc.current_balance
+        elif val_date == today:
+            chosen_bal = acc.current_balance
+        val = fx.convert(chosen_bal, acc.currency, display_currency, val_date)
         if acc.is_liability:
             total_liabilities += abs(val)
             breakdown[acc.type] += abs(val)
@@ -286,7 +298,8 @@ def compute_cash_flow(
         for mk in month_keys
     }
 
-    active_month = target_month if (target_month and target_month in monthly_totals) else month_keys[-1]
+    active_month = target_month if (target_month and target_month in monthly_totals) else None
+    scope_mode = "month" if active_month else "range"
     cat_spending: dict[Any, Decimal] = defaultdict(lambda: Decimal("0.00"))
     cat_income: dict[Any, Decimal] = defaultdict(lambda: Decimal("0.00"))
     acct_cat_spending: dict[Any, dict[Any, Decimal]] = defaultdict(lambda: defaultdict(lambda: Decimal("0.00")))
@@ -301,6 +314,10 @@ def compute_cash_flow(
             continue
 
         tx_acct = accounts_map.get(tx.account_id)
+        # Manual asset accounts (gold, land, vehicles, etc.) track Net Worth & depreciation, never Cash Flow spending
+        if tx_acct and tx_acct.type == "asset":
+            continue
+
         if tx.is_transfer:
             if not _cat_allowed(tx.category_id):
                 continue
@@ -323,6 +340,7 @@ def compute_cash_flow(
                     monthly_totals[mk]["invested"] -= disp_amt
             continue
 
+        in_breakdown_scope = (active_month is None) or (mk == active_month)
         tx_curr = (tx.currency or "USD").upper()
         raw_parts = (
             [(sp.category_id or tx.category_id, sp.amount) for sp in tx.splits]
@@ -344,12 +362,12 @@ def compute_cash_flow(
                 continue
             if amt > 0:
                 monthly_totals[mk]["income"] += amt
-                if mk == active_month:
+                if in_breakdown_scope:
                     cat_income[cat_id] += amt
                     acct_cat_income[tx.account_id][cat_id] += amt
             elif amt < 0:
                 monthly_totals[mk]["expenses"] += abs(amt)
-                if mk == active_month:
+                if in_breakdown_scope:
                     cat_spending[cat_id] += abs(amt)
                     acct_cat_spending[tx.account_id][cat_id] += abs(amt)
                     m_key = (tx.merchant_name, tx_curr)
@@ -465,13 +483,34 @@ def compute_cash_flow(
         )[:12]
     ]
 
-    active_row = next((r for r in series if r["month"] == active_month), series[-1])
+    if active_month:
+        summary_row = next((r for r in series if r["month"] == active_month), series[-1])
+    else:
+        tot_inc = sum((monthly_totals[mk]["income"] for mk in month_keys), Decimal("0.00")).quantize(Decimal("0.01"))
+        tot_exp = sum((monthly_totals[mk]["expenses"] for mk in month_keys), Decimal("0.00")).quantize(Decimal("0.01"))
+        tot_inv = sum((monthly_totals[mk]["invested"] for mk in month_keys), Decimal("0.00")).quantize(Decimal("0.01"))
+        tot_net = (tot_inc - tot_exp).quantize(Decimal("0.01"))
+        tot_cash_left = (tot_inc - tot_exp - tot_inv).quantize(Decimal("0.01"))
+        summary_row = {
+            "month": None,
+            "income": float(tot_inc),
+            "expenses": float(tot_exp),
+            "invested": float(tot_inv),
+            "cash_left": float(tot_cash_left),
+            "net_savings": float(tot_net),
+            "savings_rate": round(float(tot_net / tot_inc * 100), 1) if tot_inc > 0 else 0.0,
+            "spent_pct": round(float(tot_exp / tot_inc * 100), 1) if tot_inc > 0 else 0.0,
+            "invested_pct": round(float(tot_inv / tot_inc * 100), 1) if tot_inc > 0 else 0.0,
+            "cash_left_pct": round(float(tot_cash_left / tot_inc * 100), 1) if tot_inc > 0 else 0.0,
+        }
+
     return {
         "display_currency": display_currency,
+        "scope_mode": scope_mode,
         "active_month": active_month,
         "start_date": query_start.isoformat(),
         "end_date": query_end.isoformat(),
-        "summary": active_row,
+        "summary": summary_row,
         "monthly_series": series,
         "by_category": by_category,
         "income_by_category": income_by_category,
@@ -491,6 +530,8 @@ def compute_budgets_for_month(
     start_date, end_date = _month_bounds(month_str)
     prev_month = _prev_month_str(month_str)
     prev_start, prev_end = _month_bounds(prev_month)
+    year_str = month_str[:4]
+    prev_year_str = prev_month[:4]
 
     today = date.today()
     days_in_month = (end_date - start_date).days + 1
@@ -504,10 +545,19 @@ def compute_budgets_for_month(
         day_of_month = today.day
         pace_pct = round(day_of_month / days_in_month * 100, 1)
 
-    budgets = list(db.scalars(select(Budget).where(Budget.month == month_str)).all())
+    monthly_budgets = list(db.scalars(select(Budget).where(Budget.month == month_str)).all())
+    monthly_by_cat = {b.category_id: b for b in monthly_budgets}
+    annual_budgets = {
+        b.category_id: b
+        for b in db.scalars(select(Budget).where(Budget.month == year_str)).all()
+    }
     prev_budgets = {
         b.category_id: b
         for b in db.scalars(select(Budget).where(Budget.month == prev_month)).all()
+    }
+    prev_annual_budgets = {
+        b.category_id: b
+        for b in db.scalars(select(Budget).where(Budget.month == prev_year_str)).all()
     }
     categories = {c.id: c for c in db.scalars(select(Category)).all()}
 
@@ -520,7 +570,7 @@ def compute_budgets_for_month(
                 Transaction.posted_date >= prev_start,
                 Transaction.posted_date <= end_date,
             )
-            .options(selectinload(Transaction.splits))
+            .options(selectinload(Transaction.splits), selectinload(Transaction.account))
         ).all()
     )
     if currency_filter and currency_filter.upper() != "ALL":
@@ -530,6 +580,8 @@ def compute_budgets_for_month(
     spent_prev: dict[Any, Decimal] = defaultdict(lambda: Decimal("0.00"))
 
     for tx in txs:
+        if tx.account and tx.account.type == "asset":
+            continue
         for cat_id, amt in _effective_tx_parts(tx, fx, display_currency):
             if amt >= 0:
                 continue
@@ -538,24 +590,53 @@ def compute_budgets_for_month(
             elif prev_start <= tx.posted_date <= prev_end:
                 spent_prev[cat_id] += abs(amt)
 
+    all_cat_ids = list(dict.fromkeys([*monthly_by_cat.keys(), *annual_budgets.keys()]))
     items: list[dict[str, Any]] = []
     total_budgeted = Decimal("0.00")
     total_spent = Decimal("0.00")
 
-    for b in budgets:
-        cat = categories.get(b.category_id)
+    for cid in all_cat_ids:
+        cat = categories.get(cid)
         if not cat:
             continue
-        limit_disp = fx.convert(b.limit_amount, b.currency, display_currency, start_date)
+        mb = monthly_by_cat.get(cid)
+        ab = annual_budgets.get(cid)
+        annual_limit_disp: Decimal | None = None
+        if ab is not None:
+            annual_limit_disp = fx.convert(
+                ab.limit_amount, ab.currency, display_currency, date(int(year_str), 1, 1)
+            ).quantize(Decimal("0.01"))
+
+        if mb is not None:
+            source = "monthly"
+            budget_id = str(mb.id)
+            limit_disp = fx.convert(mb.limit_amount, mb.currency, display_currency, start_date).quantize(Decimal("0.01"))
+            rollover_enabled = mb.rollover_enabled
+        elif ab is not None and annual_limit_disp is not None:
+            source = "annual"
+            budget_id = str(ab.id)
+            limit_disp = (annual_limit_disp / Decimal("12")).quantize(Decimal("0.01"))
+            rollover_enabled = False
+        else:
+            continue
+
         rollover_carry = Decimal("0.00")
-        if b.rollover_enabled and b.category_id in prev_budgets:
-            pb = prev_budgets[b.category_id]
-            prev_limit = fx.convert(pb.limit_amount, pb.currency, display_currency, prev_start)
-            prev_rem = prev_limit - spent_prev.get(b.category_id, Decimal("0.00"))
-            rollover_carry = prev_rem.quantize(Decimal("0.01"))
+        if rollover_enabled:
+            pb = prev_budgets.get(cid)
+            if pb is not None:
+                prev_limit = fx.convert(pb.limit_amount, pb.currency, display_currency, prev_start)
+                prev_rem = prev_limit - spent_prev.get(cid, Decimal("0.00"))
+                rollover_carry = prev_rem.quantize(Decimal("0.01"))
+            elif cid in prev_annual_budgets:
+                pab = prev_annual_budgets[cid]
+                prev_limit = (
+                    fx.convert(pab.limit_amount, pab.currency, display_currency, prev_start) / Decimal("12")
+                ).quantize(Decimal("0.01"))
+                prev_rem = prev_limit - spent_prev.get(cid, Decimal("0.00"))
+                rollover_carry = prev_rem.quantize(Decimal("0.01"))
 
         eff_limit = max(Decimal("0.00"), (limit_disp + rollover_carry).quantize(Decimal("0.01")))
-        spent = spent_curr.get(b.category_id, Decimal("0.00")).quantize(Decimal("0.01"))
+        spent = spent_curr.get(cid, Decimal("0.00")).quantize(Decimal("0.01"))
         remaining = (eff_limit - spent).quantize(Decimal("0.01"))
         pct_used = round(float(spent / eff_limit * 100), 1) if eff_limit > 0 else (100.0 if spent > 0 else 0.0)
 
@@ -571,12 +652,14 @@ def compute_budgets_for_month(
 
         items.append(
             {
-                "budget_id": str(b.id),
+                "budget_id": budget_id,
                 "category_id": str(cat.id),
                 "category_name": cat.name,
                 "category_group": cat.group_name,
                 "category_color": cat.color,
                 "month": month_str,
+                "source": source,
+                "annual_limit": float(annual_limit_disp) if annual_limit_disp is not None else None,
                 "limit_amount": float(limit_disp),
                 "rollover_carry": float(rollover_carry),
                 "effective_limit": float(eff_limit),
@@ -585,7 +668,7 @@ def compute_budgets_for_month(
                 "percent_used": pct_used,
                 "pace_expected_pct": pace_pct,
                 "pace_status": pace_status,
-                "rollover_enabled": b.rollover_enabled,
+                "rollover_enabled": rollover_enabled,
                 "currency": display_currency,
             }
         )
@@ -600,6 +683,255 @@ def compute_budgets_for_month(
         "total_budgeted": float(total_budgeted.quantize(Decimal("0.01"))),
         "total_spent": float(total_spent.quantize(Decimal("0.01"))),
         "total_remaining": float((total_budgeted - total_spent).quantize(Decimal("0.01"))),
+        "items": items,
+    }
+
+
+def compute_annual_budgets(
+    db: Session,
+    year: int | None = None,
+    selected_month: str | None = None,
+    display_currency: str = "USD",
+    currency_filter: str | None = None,
+) -> dict[str, Any]:
+    fx = FxConverter(db)
+    today = date.today()
+    target_year = year or today.year
+    year_str = f"{target_year:04d}"
+    year_start = date(target_year, 1, 1)
+    year_end = date(target_year, 12, 31)
+    days_in_year = (year_end - year_start).days + 1
+
+    if today < year_start:
+        day_of_year = 0
+        year_pace_pct = 0.0
+    elif today > year_end:
+        day_of_year = days_in_year
+        year_pace_pct = 100.0
+    else:
+        day_of_year = (today - year_start).days + 1
+        year_pace_pct = round(day_of_year / days_in_year * 100, 1)
+
+    if selected_month and selected_month.startswith(f"{year_str}-") and len(selected_month) == 7:
+        active_month = selected_month
+    elif target_year == today.year:
+        active_month = today.strftime("%Y-%m")
+    elif target_year < today.year:
+        active_month = f"{year_str}-12"
+    else:
+        active_month = f"{year_str}-01"
+
+    m_start, m_end = _month_bounds(active_month)
+    m_days = (m_end - m_start).days + 1
+    if today < m_start:
+        month_pace_pct = 0.0
+    elif today > m_end:
+        month_pace_pct = 100.0
+    else:
+        month_pace_pct = round(today.day / m_days * 100, 1)
+
+    annual_rows = list(db.scalars(select(Budget).where(Budget.month == year_str)).all())
+    annual_by_cat = {b.category_id: b for b in annual_rows}
+
+    monthly_rows = list(
+        db.scalars(select(Budget).where(Budget.month.like(f"{year_str}-%"))).all()
+    )
+    monthly_by_cat_month: dict[Any, dict[str, Budget]] = defaultdict(dict)
+    for mb in monthly_rows:
+        monthly_by_cat_month[mb.category_id][mb.month] = mb
+
+    categories = {c.id: c for c in db.scalars(select(Category)).all()}
+    all_cat_ids = list(dict.fromkeys([*annual_by_cat.keys(), *monthly_by_cat_month.keys()]))
+
+    txs = list(
+        db.scalars(
+            select(Transaction)
+            .where(
+                Transaction.is_transfer.is_(False),
+                Transaction.is_excluded.is_(False),
+                Transaction.posted_date >= year_start,
+                Transaction.posted_date <= year_end,
+            )
+            .options(selectinload(Transaction.splits), selectinload(Transaction.account))
+        ).all()
+    )
+    if currency_filter and currency_filter.upper() != "ALL":
+        txs = [t for t in txs if t.currency.upper() == currency_filter.upper()]
+
+    month_keys = [f"{year_str}-{m:02d}" for m in range(1, 13)]
+    month_labels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+    spent_by_cat_month: dict[Any, dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: Decimal("0.00")))
+    for tx in txs:
+        if tx.account and tx.account.type == "asset":
+            continue
+        mk = tx.posted_date.strftime("%Y-%m")
+        for cat_id, amt in _effective_tx_parts(tx, fx, display_currency):
+            if amt >= 0:
+                continue
+            spent_by_cat_month[cat_id][mk] += abs(amt)
+
+    agg_monthly_budget: dict[str, Decimal] = {mk: Decimal("0.00") for mk in month_keys}
+    agg_monthly_spent: dict[str, Decimal] = {mk: Decimal("0.00") for mk in month_keys}
+
+    items: list[dict[str, Any]] = []
+    total_annual_budget = Decimal("0.00")
+    total_ytd_spent = Decimal("0.00")
+    total_monthly_target = Decimal("0.00")
+    total_month_spent = Decimal("0.00")
+
+    for cid in all_cat_ids:
+        cat = categories.get(cid)
+        if not cat:
+            continue
+        ab = annual_by_cat.get(cid)
+        m_overrides = monthly_by_cat_month.get(cid, {})
+
+        if ab is not None:
+            annual_limit = fx.convert(ab.limit_amount, ab.currency, display_currency, year_start).quantize(Decimal("0.01"))
+            base_monthly = (annual_limit / Decimal("12")).quantize(Decimal("0.01"))
+            source = "annual"
+            budget_id = str(ab.id)
+        else:
+            source = "monthly_sum"
+            budget_id = None
+            annual_limit = Decimal("0.00")
+            for mk, mb in m_overrides.items():
+                ms, _ = _month_bounds(mk)
+                annual_limit += fx.convert(mb.limit_amount, mb.currency, display_currency, ms).quantize(Decimal("0.01"))
+            annual_limit = annual_limit.quantize(Decimal("0.01"))
+            base_monthly = (annual_limit / Decimal("12")).quantize(Decimal("0.01"))
+
+        breakdown: list[dict[str, Any]] = []
+        cat_ytd_spent = Decimal("0.00")
+        active_month_target = base_monthly
+        active_month_spent = Decimal("0.00")
+
+        for idx, mk in enumerate(month_keys):
+            if mk in m_overrides:
+                ms, _ = _month_bounds(mk)
+                mb = m_overrides[mk]
+                m_target = fx.convert(mb.limit_amount, mb.currency, display_currency, ms).quantize(Decimal("0.01"))
+                has_override = True
+            elif ab is not None:
+                m_target = base_monthly
+                has_override = False
+            else:
+                m_target = Decimal("0.00")
+                has_override = False
+
+            m_spent = spent_by_cat_month[cid].get(mk, Decimal("0.00")).quantize(Decimal("0.01"))
+            m_rem = (m_target - m_spent).quantize(Decimal("0.01"))
+            m_pct = round(float(m_spent / m_target * 100), 1) if m_target > 0 else (100.0 if m_spent > 0 else 0.0)
+
+            cat_ytd_spent += m_spent
+            agg_monthly_budget[mk] += m_target
+            agg_monthly_spent[mk] += m_spent
+
+            if mk == active_month:
+                active_month_target = m_target
+                active_month_spent = m_spent
+
+            breakdown.append(
+                {
+                    "month": mk,
+                    "label": month_labels[idx],
+                    "target": float(m_target),
+                    "spent": float(m_spent),
+                    "remaining": float(m_rem),
+                    "percent_used": m_pct,
+                    "is_override": has_override,
+                }
+            )
+
+        cat_ytd_spent = cat_ytd_spent.quantize(Decimal("0.01"))
+        annual_rem = (annual_limit - cat_ytd_spent).quantize(Decimal("0.01"))
+        annual_pct = round(float(cat_ytd_spent / annual_limit * 100), 1) if annual_limit > 0 else (100.0 if cat_ytd_spent > 0 else 0.0)
+
+        if cat_ytd_spent > annual_limit:
+            annual_pace_status = "over_budget"
+        elif annual_pct > year_pace_pct + 10:
+            annual_pace_status = "watch"
+        else:
+            annual_pace_status = "on_track"
+
+        active_month_rem = (active_month_target - active_month_spent).quantize(Decimal("0.01"))
+        active_month_pct = (
+            round(float(active_month_spent / active_month_target * 100), 1)
+            if active_month_target > 0
+            else (100.0 if active_month_spent > 0 else 0.0)
+        )
+        if active_month_spent > active_month_target:
+            month_pace_status = "over_budget"
+        elif active_month_pct > month_pace_pct + 12:
+            month_pace_status = "watch"
+        else:
+            month_pace_status = "on_track"
+
+        total_annual_budget += annual_limit
+        total_ytd_spent += cat_ytd_spent
+        total_monthly_target += active_month_target
+        total_month_spent += active_month_spent
+
+        items.append(
+            {
+                "budget_id": budget_id,
+                "category_id": str(cat.id),
+                "category_name": cat.name,
+                "category_group": cat.group_name,
+                "category_color": cat.color,
+                "source": source,
+                "annual_limit": float(annual_limit),
+                "monthly_target": float(active_month_target),
+                "base_monthly_target": float(base_monthly),
+                "ytd_spent": float(cat_ytd_spent),
+                "annual_remaining": float(annual_rem),
+                "annual_pct_used": annual_pct,
+                "annual_pace_status": annual_pace_status,
+                "selected_month": active_month,
+                "month_spent": float(active_month_spent),
+                "month_remaining": float(active_month_rem),
+                "month_pct_used": active_month_pct,
+                "month_pace_status": month_pace_status,
+                "monthly_breakdown": breakdown,
+                "currency": display_currency,
+            }
+        )
+
+    items.sort(key=lambda x: x["annual_pct_used"], reverse=True)
+    monthly_series = [
+        {
+            "month": mk,
+            "label": month_labels[idx],
+            "budgeted": float(agg_monthly_budget[mk].quantize(Decimal("0.01"))),
+            "spent": float(agg_monthly_spent[mk].quantize(Decimal("0.01"))),
+            "remaining": float((agg_monthly_budget[mk] - agg_monthly_spent[mk]).quantize(Decimal("0.01"))),
+        }
+        for idx, mk in enumerate(month_keys)
+    ]
+
+    total_annual_pct = (
+        round(float(total_ytd_spent / total_annual_budget * 100), 1)
+        if total_annual_budget > 0
+        else 0.0
+    )
+
+    return {
+        "year": target_year,
+        "selected_month": active_month,
+        "display_currency": display_currency,
+        "day_of_year": day_of_year,
+        "days_in_year": days_in_year,
+        "year_pace_pct": year_pace_pct,
+        "month_pace_pct": month_pace_pct,
+        "total_annual_budget": float(total_annual_budget.quantize(Decimal("0.01"))),
+        "total_ytd_spent": float(total_ytd_spent.quantize(Decimal("0.01"))),
+        "total_annual_remaining": float((total_annual_budget - total_ytd_spent).quantize(Decimal("0.01"))),
+        "total_annual_pct_used": total_annual_pct,
+        "total_monthly_target": float(total_monthly_target.quantize(Decimal("0.01"))),
+        "total_month_spent": float(total_month_spent.quantize(Decimal("0.01"))),
+        "total_month_remaining": float((total_monthly_target - total_month_spent).quantize(Decimal("0.01"))),
+        "monthly_series": monthly_series,
         "items": items,
     }
 
@@ -753,6 +1085,8 @@ def compute_investments_overview(
     manual_asset_ids = [a.id for a in manual_asset_accounts]
     manual_first_date: dict[Any, date] = {}
     manual_latest_date: dict[Any, date] = {}
+    manual_first_val: dict[Any, Decimal] = {}
+    manual_snap_count: dict[Any, int] = defaultdict(int)
     if manual_asset_ids:
         for s in db.scalars(
             select(BalanceSnapshot)
@@ -761,27 +1095,37 @@ def compute_investments_overview(
         ).all():
             if s.account_id not in manual_first_date:
                 manual_first_date[s.account_id] = s.snapshot_date
+                manual_first_val[s.account_id] = s.balance
             manual_latest_date[s.account_id] = s.snapshot_date
+            manual_snap_count[s.account_id] += 1
 
     manual_assets_total = sum(
         (fx.convert(a.current_balance, a.currency, display_currency) for a in manual_asset_accounts),
         Decimal("0.00"),
     ).quantize(Decimal("0.01"))
-    manual_assets_out = [
-        {
-            "id": str(a.id),
-            "name": a.name,
-            "institution_name": a.institution.name if a.institution else "Manual Asset",
-            "logo_color": a.institution.logo_color if a.institution else "#B45309",
-            "current_balance": float(a.current_balance),
-            "display_value": float(fx.convert(a.current_balance, a.currency, display_currency).quantize(Decimal("0.01"))),
-            "currency": a.currency,
-            "include_in_net_worth": a.include_in_net_worth,
-            "effective_date": manual_first_date[a.id].isoformat() if a.id in manual_first_date else None,
-            "latest_snapshot_date": manual_latest_date[a.id].isoformat() if a.id in manual_latest_date else None,
-        }
-        for a in manual_asset_accounts
-    ]
+    manual_assets_out = []
+    for a in manual_asset_accounts:
+        init_val = manual_first_val.get(a.id, a.current_balance)
+        chg_native = (a.current_balance - init_val).quantize(Decimal("0.01"))
+        chg_pct = round(float(chg_native / init_val * 100), 2) if init_val and init_val > 0 else 0.0
+        manual_assets_out.append(
+            {
+                "id": str(a.id),
+                "name": a.name,
+                "institution_name": a.institution.name if a.institution else "Manual Asset",
+                "logo_color": a.institution.logo_color if a.institution else "#B45309",
+                "current_balance": float(a.current_balance),
+                "initial_value": float(init_val),
+                "change_amount": float(chg_native),
+                "change_pct": chg_pct,
+                "snapshot_count": manual_snap_count.get(a.id, 0),
+                "display_value": float(fx.convert(a.current_balance, a.currency, display_currency).quantize(Decimal("0.01"))),
+                "currency": a.currency,
+                "include_in_net_worth": a.include_in_net_worth,
+                "effective_date": manual_first_date[a.id].isoformat() if a.id in manual_first_date else None,
+                "latest_snapshot_date": manual_latest_date[a.id].isoformat() if a.id in manual_latest_date else None,
+            }
+        )
 
     total_value = sum(
         (fx.convert(a.current_balance, a.currency, display_currency) for a in selected_accounts),
@@ -1225,6 +1569,8 @@ def compute_year_over_year(
             continue
 
         tx_acct = all_accounts_map.get(tx.account_id)
+        if tx_acct and tx_acct.type == "asset":
+            continue
         if tx.is_transfer:
             if tx_acct and tx_acct.type == "investment":
                 continue

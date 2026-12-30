@@ -18,7 +18,7 @@ import { ChevronDown, Filter, X } from "lucide-react";
 import { api, DisplayCurrency, RegionFilter } from "@/lib/api";
 import { formatCategoryLabel, formatMoney, formatMonthLabel } from "@/lib/format";
 import { InfoTooltip } from "@/components/InfoTooltip";
-import { DateRangeControl, DateRangeValue } from "@/components/DateRangeControl";
+import { DateRangeControl, DateRangeValue, presetToDates } from "@/components/DateRangeControl";
 
 interface CashFlowViewProps {
   displayCurrency: DisplayCurrency;
@@ -49,7 +49,7 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
   const [selectedCategoryIds, setSelectedCategoryIds] = useState<string[]>([]);
   const [openMenu, setOpenMenu] = useState<"accounts" | "categories" | null>(null);
 
-  // Category plot controls (for selected month)
+  // Category plot controls (for selected range or drilled-in month)
   const [plotMetric, setPlotMetric] = useState<"spend" | "income">("spend");
   const [plotType, setPlotType] = useState<"donut" | "bar" | "by_account">("donut");
 
@@ -64,10 +64,16 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
   }, [displayCurrency, regionFilter]);
 
   useEffect(() => {
+    const resolved =
+      dateRange.label === "Custom"
+        ? { startDate: dateRange.startDate || undefined, endDate: dateRange.endDate || undefined }
+        : dateRange.label === "YTD"
+        ? presetToDates("YTD", dateRange.months)
+        : {};
     api
       .getCashFlow(displayCurrency, regionFilter, dateRange.months, targetMonth, {
-        startDate: dateRange.label === "Custom" ? dateRange.startDate || undefined : undefined,
-        endDate: dateRange.label === "Custom" ? dateRange.endDate || undefined : undefined,
+        startDate: resolved.startDate,
+        endDate: resolved.endDate,
         accountIds: selectedAccountIds,
         categoryIds: selectedCategoryIds,
       })
@@ -107,17 +113,38 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
   const hasFilters = selectedAccountIds.length > 0 || selectedCategoryIds.length > 0;
   const categoryOptions = categories.filter((c) => c.group_name !== "Transfer");
 
+  const rangeLabel =
+    dateRange.label === "Custom"
+      ? `${data.start_date} to ${data.end_date}`
+      : dateRange.label === "YTD"
+      ? "YTD"
+      : `Last ${dateRange.label}`;
+  const scopeLabel = data.active_month ? formatMonthLabel(data.active_month) : rangeLabel;
+
   return (
     <div className="space-y-6">
       {/* Header KPI strip & Filters */}
       <div className="vf-card p-6">
         <div className="flex flex-wrap items-start justify-between gap-4 mb-4">
           <div>
-            <h2 className="text-base font-semibold tracking-tight">
-              Cash Flow · {formatMonthLabel(data.active_month)}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-semibold tracking-tight">
+                Cash Flow · {scopeLabel}
+              </h2>
+              {data.active_month && (
+                <button
+                  type="button"
+                  onClick={() => setTargetMonth(undefined)}
+                  className="vf-badge text-[11px] inline-flex items-center gap-1 cursor-pointer hover:opacity-85"
+                  style={{ backgroundColor: "var(--vf-brand-soft)", color: "var(--vf-brand)" }}
+                >
+                  Showing single month · Back to {rangeLabel}
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
             <p className="text-xs mt-0.5" style={{ color: "var(--vf-ink-muted)" }}>
-              Click any month bar below to inspect its category, account, and merchant breakdown.
+              All numbers and plots reflect <strong>{scopeLabel}</strong>. Click any month bar below to drill into a single month.
             </p>
           </div>
           <DateRangeControl
@@ -391,7 +418,10 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
             <BarChart
               data={data.monthly_series}
               onClick={(state) => {
-                if (state?.activeLabel) setTargetMonth(String(state.activeLabel));
+                if (state?.activeLabel) {
+                  const clicked = String(state.activeLabel);
+                  setTargetMonth((prev) => (prev === clicked ? undefined : clicked));
+                }
               }}
             >
               <CartesianGrid strokeDasharray="3 3" stroke="var(--vf-border)" vertical={false} />
@@ -429,17 +459,17 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
         </div>
       </div>
 
-      {/* Category & Account Plot Explorer for Selected Month */}
+      {/* Category & Account Plot Explorer for Selected Range / Month */}
       <div className="vf-card p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-base font-semibold tracking-tight flex items-center gap-1.5">
               <span>
-                {plotMetric === "spend" ? "Spending" : "Income"} by Category · {formatMonthLabel(data.active_month)}
+                {plotMetric === "spend" ? "Spending" : "Income"} by Category · {scopeLabel}
               </span>
               <InfoTooltip
                 align="left"
-                text="Visualize how your selected month's spending or income splits across categories—either combined or stacked by individual account."
+                text="Visualize how your selected range (or clicked month) splits across categories—either combined or stacked by individual account."
               />
             </h3>
             <p className="text-xs mt-0.5" style={{ color: "var(--vf-ink-muted)" }}>
@@ -627,7 +657,7 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
               className="h-full flex items-center justify-center text-xs"
               style={{ color: "var(--vf-ink-muted)" }}
             >
-              No {plotMetric === "spend" ? "spending" : "income"} data for {formatMonthLabel(data.active_month)} with your current filters.
+              No {plotMetric === "spend" ? "spending" : "income"} data for {scopeLabel} with your current filters.
             </div>
           )}
         </div>
@@ -637,7 +667,7 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="vf-card p-6">
           <h3 className="text-base font-semibold mb-4">
-            {plotMetric === "spend" ? "Spending" : "Income"} Breakdown ({formatMonthLabel(data.active_month)})
+            {plotMetric === "spend" ? "Spending" : "Income"} Breakdown ({scopeLabel})
           </h3>
           <div className="space-y-3.5">
             {activeCatRows.map((cat: any) => (
@@ -664,7 +694,7 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
             ))}
             {activeCatRows.length === 0 && (
               <p className="text-xs" style={{ color: "var(--vf-ink-muted)" }}>
-                No {plotMetric === "spend" ? "expenses" : "income"} recorded for this month.
+                No {plotMetric === "spend" ? "expenses" : "income"} recorded for {scopeLabel}.
               </p>
             )}
           </div>
@@ -672,7 +702,7 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
 
         <div className="vf-card p-6">
           <h3 className="text-base font-semibold mb-4">
-            Top Merchants ({formatMonthLabel(data.active_month)})
+            Top Merchants ({scopeLabel})
           </h3>
           <table className="vf-table w-full">
             <thead>
@@ -708,7 +738,7 @@ export function CashFlowView({ displayCurrency, regionFilter }: CashFlowViewProp
               {data.top_merchants.length === 0 && (
                 <tr>
                   <td colSpan={3} className="text-center py-6 text-xs" style={{ color: "var(--vf-ink-muted)" }}>
-                    No merchant spend recorded for this month.
+                    No merchant spend recorded for {scopeLabel}.
                   </td>
                 </tr>
               )}
