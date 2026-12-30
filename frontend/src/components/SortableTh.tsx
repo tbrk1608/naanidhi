@@ -10,11 +10,17 @@ export interface SortState<K extends string = string> {
   dir: SortDir;
 }
 
-export function useTableSort<T, K extends string>(
+export type SortValue = string | number | null | undefined;
+
+export function useTableSort<
+  T,
+  G extends Record<string, (item: T) => SortValue>,
+>(
   items: T[],
-  getters: Record<K, (item: T) => string | number | null | undefined>,
-  initial: SortState<K>
+  getters: G,
+  initial: SortState<Extract<keyof G, string>>
 ) {
+  type K = Extract<keyof G, string>;
   const [sort, setSort] = useState<SortState<K>>(initial);
 
   function toggleSort(key: K) {
@@ -43,8 +49,14 @@ export function useTableSort<T, K extends string>(
         if (Number.isNaN(bv)) return -1;
         return (av - bv) * mult;
       }
-      return String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: "base" }) * mult;
+      return (
+        String(av).localeCompare(String(bv), undefined, {
+          numeric: true,
+          sensitivity: "base",
+        }) * mult
+      );
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, sort.key, sort.dir]);
 
   return { sort, toggleSort, sorted, setSort };
