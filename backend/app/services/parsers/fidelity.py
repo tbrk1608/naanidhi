@@ -130,7 +130,20 @@ class FidelityParser(BaseStatementParser):
         fname = filename.lower()
         if fname.endswith(".pdf"):
             if "fidelity" in fname:
-                return 0.92
+                return 0.95
+            try:
+                from app.services.parsers.pdf_utils import safe_pdf_preview_text
+
+                preview = safe_pdf_preview_text(filename, content, max_pages=2).lower()
+                if preview and (
+                    "fidelity.com" in preview
+                    or "fidelity brokerage services" in preview
+                    or ("fidelity" in preview and ("investment report" in preview or "account value" in preview or "holdings" in preview or "portfolio value" in preview))
+                    or ("accounts included in this report" in preview and "investment report" in preview)
+                ):
+                    return 0.95
+            except Exception:
+                pass
             try:
                 head = content[:60000].decode("latin-1", errors="ignore").lower()
                 if "fidelity" in head and ("investment report" in head or "account value" in head or "holdings" in head):
@@ -148,7 +161,7 @@ class FidelityParser(BaseStatementParser):
         ):
             return 0.99
         # Fidelity Positions CSV
-        if {"account number", "account name", "symbol", "current value"}.issubset(hdrs):
+        if {"account number", "symbol", "current value"}.issubset(hdrs):
             return 0.99
         if "fidelity" in fname and ({"run date", "action"}.issubset(hdrs) or "current value" in hdrs):
             return 0.94
