@@ -16,6 +16,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
+RUN addgroup --system --gid 1000 appuser \
+    && adduser --system --uid 1000 --gid 1000 --no-create-home appuser \
+    && mkdir -p /data/imports \
+    && chown -R appuser:appuser /app /data/imports
+
+USER appuser
+
 EXPOSE 8000
 
 CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
